@@ -4,6 +4,7 @@
 node_modules/
 npm-debug.log*
 /dist/
+/README.md
 
 # Local credentials and Codex workspace state
 .aws/
