@@ -94,7 +94,7 @@ Deno.serve(async (req) => {
       if(product?.billing_type==='one_time' && billingInterval) return json({error:'This product is set up for a one-time payment.'},400)
       if(product?.billing_type==='recurring' && !billingInterval) return json({error:'Choose a monthly or yearly interval for this recurring product.'},400)
       if(billingInterval && (currency==='MWK' || !providers?.some((row:any)=>row.provider==='paypal'))) return json({error:'Subscriptions currently require a connected PayPal account and USD, EUR, or GBP.'},409)
-      const usable = (providers||[]).some((row:any)=>row.provider==='paychangu'&&['USD','MWK'].includes(currency) || row.provider==='malipo'&&currency==='MWK' || row.provider==='paypal'&&['USD','EUR','GBP'].includes(currency))
+      const usable = (providers||[]).some((row:any)=>row.provider==='paychangu'&&['USD','MWK'].includes(currency) || row.provider==='paypal'&&['USD','EUR','GBP'].includes(currency))
       if(!usable) {
         const guidance = currency === 'MWK'
           ? 'PayPal does not accept MWK; connect PayChangu to accept MWK payments.'
@@ -203,7 +203,7 @@ Deno.serve(async (req) => {
       if(product?.billing_type==='one_time' && billingInterval) return json({error:'This product is set up for a one-time payment.'},400)
       if(product?.billing_type==='recurring' && !billingInterval) return json({error:'Choose a monthly or yearly interval for this recurring product.'},400)
       if(billingInterval && (currency === 'MWK' || !available.some((row:any)=>row.provider==='paypal'))) return json({error:'Subscriptions currently require a connected PayPal account and USD, EUR, or GBP. Mobile-money subscription billing is unavailable until the provider supports it.'},409)
-      const usable = available.some((row:any)=>row.provider==='paychangu'&&['MWK','USD'].includes(currency) || row.provider==='malipo'&&currency==='MWK' || row.provider==='paypal'&&['USD','EUR','GBP'].includes(currency))
+      const usable = available.some((row:any)=>row.provider==='paychangu'&&['MWK','USD'].includes(currency) || row.provider==='paypal'&&['USD','EUR','GBP'].includes(currency))
       if(!usable) return json({error:`No connected ${environment==='test'?'Sandbox':'Live'} provider accepts ${currency}.`},409)
       if(amountMode === 'fixed' && !billingInterval && available.some((row:any)=>row.provider==='paychangu') && ['MWK','USD'].includes(currency) && !Number.isInteger(Number(amount))) return json({error:'PayChangu checkout requires whole-number amounts.'},400)
       const paypalPlanId = billingInterval ? await createPaypalPlan(user.id,environment,label,Number(amount),currency,billingInterval) : null
@@ -303,29 +303,6 @@ Deno.serve(async (req) => {
       const {error} = await admin.from('provider_accounts').upsert({user_id:user.id,provider:'paychangu',environment,client_id:null,client_secret_vault_id:apiSecretId,webhook_id:null,webhook_secret_vault_id:webhookSecretId},{onConflict:'user_id,provider,environment'})
       if(error) throw error
       return json({connected:true,provider:'paychangu',environment,webhook_configured:Boolean(webhookSecretId)})
-    }
-
-    if (body.action === 'connect-malipo') {
-      const environment = body.environment === 'live' ? 'live' : 'test'
-      const appId = String(body.app_id || '').trim()
-      const apiKey = String(body.api_key || '').trim()
-      if (!/^\d{3,20}$/.test(appId) || apiKey.length < 16) return json({error:'Enter the Malipo project App ID and API key.'},400)
-      const headers = {'x-app-id':appId,'x-api-key':apiKey,Accept:'application/json'}
-      const [banksResponse,balanceResponse] = await Promise.all([
-        fetch('https://app.malipo.mw/api/v1/banklist',{headers}),
-        fetch('https://app.malipo.mw/api/v1/accounts/balance',{headers}),
-      ])
-      const banks = await banksResponse.json().catch(()=>null)
-      const balance = await balanceResponse.json().catch(()=>({}))
-      const bankRows = Array.isArray(banks) ? banks : banks?.data
-      const channelNames = (bankRows || []).map((bank:any)=>String(bank.name || '').toLowerCase())
-      if (!banksResponse.ok || !balanceResponse.ok || !Array.isArray(bankRows) || !channelNames.some((name:string)=>name.includes('airtel')) || !channelNames.some((name:string)=>name.includes('mpamba')) || String(balance?.status || '').toLowerCase() !== 'success') return json({error:'Malipo rejected these credentials or did not return the Airtel Money and TNM Mpamba channels. Confirm the App ID and API key in your Malipo merchant project.'},400)
-      const {data:existingAccount,error:existingError} = await admin.from('provider_accounts').select('client_secret_vault_id').eq('user_id',user.id).eq('provider','malipo').eq('environment',environment).maybeSingle()
-      if (existingError) throw existingError
-      const vaultId = await saveProviderSecret(apiKey,`yenda-pay-malipo-${user.id}-${environment}`,existingAccount?.client_secret_vault_id)
-      const {error} = await admin.from('provider_accounts').upsert({user_id:user.id,provider:'malipo',environment,client_id:appId,client_secret_vault_id:vaultId,webhook_id:null,webhook_secret_vault_id:null},{onConflict:'user_id,provider,environment'})
-      if (error) throw error
-      return json({connected:true,provider:'malipo',environment,channels:bankRows.filter((bank:any)=>/airtel|mpamba|national bank|mo626/i.test(String(bank.name || ''))).map((bank:any)=>({id:bank.id,name:bank.name}))})
     }
 
     if (body.action === 'create-webhook-endpoint') {
