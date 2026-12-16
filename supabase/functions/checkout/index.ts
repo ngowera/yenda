@@ -228,6 +228,62 @@ const apiSite = (Deno.env.get('YENDA_API_URL') || projectUrl).replace(/\/$/,'')
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok',{headers:corsHeaders})
   const url = new URL(req.url)
+  if (req.method === 'GET' && !url.searchParams.has('action') && url.searchParams.has('username')) {
+    const username = String(url.searchParams.get('username') || '').trim().toLowerCase()
+    const slug = String(url.searchParams.get('slug') || '').trim()
+    if (/^[a-z0-9][a-z0-9-]{2,29}$/.test(username) && (!slug || /^[a-z0-9]{8,32}$/.test(slug))) {
+      return Response.redirect(`${publicSite}/${encodeURIComponent(username)}${slug ? `/${encodeURIComponent(slug)}` : ''}`,302)
+    }
+  }
+  if (req.method === 'GET' && url.searchParams.get('action') === 'checkout-info') {
+    const username = String(url.searchParams.get('username') || '').trim().toLowerCase()
+    const slug = String(url.searchParams.get('slug') || '').trim()
+    if (!username) return json({error:'A payment page username is required.'},400,{'Cache-Control':'no-store'})
+    const {data:profile,error:profileError} = await admin.from('merchant_profiles').select('user_id,username,business_name').eq('username',username).maybeSingle()
+    if (profileError || !profile) return json({error:'This payment page is unavailable.'},404,{'Cache-Control':'no-store'})
+    if (!slug) {
+      const {data:links,error:linksError} = await admin.from('payment_links').select('slug,label,amount_mode,amount,currency,environment,billing_interval').eq('user_id',profile.user_id).eq('status','active').order('created_at',{ascending:false})
+      if (linksError) return json({error:'Could not load this payment page. Please try again.'},500,{'Cache-Control':'no-store'})
+      return json({merchant:{username:profile.username,business_name:profile.business_name},links:links||[]},200,{'Cache-Control':'no-store'})
+    }
+    const {data:link,error:linkError} = await admin.from('payment_links').select('id,user_id,label,amount_mode,amount,currency,environment,status,billing_interval').eq('slug',slug).maybeSingle()
+    if (linkError || !link || link.status !== 'active' || link.user_id !== profile.user_id) return json({error:'This payment link is unavailable.'},404,{'Cache-Control':'no-store'})
+    const {data:accounts,error:accountsError} = await admin.from('provider_accounts').select('provider').eq('user_id',link.user_id).eq('environment',link.environment)
+    if (accountsError) return json({error:'Could not load the available payment methods. Please try again.'},500,{'Cache-Control':'no-store'})
+    const providers = [...new Set((accounts||[]).map((account:any)=>account.provider))].filter((provider)=>provider==='paypal'&&['USD','EUR','GBP'].includes(link.currency)||provider==='paychangu'&&['USD','MWK'].includes(link.currency))
+    if (!providers.length) return json({error:`The seller has not connected a provider that accepts ${link.currency} in ${link.environment==='test'?'Sandbox':'Live'} mode yet. Please contact the seller.`},409,{'Cache-Control':'no-store'})
+    if (link.billing_interval && !providers.includes('paypal')) return json({error:'The seller has not connected PayPal for this subscription.'},409,{'Cache-Control':'no-store'})
+    return json({merchant:{username:profile.username,business_name:profile.business_name},link,providers:link.billing_interval?['paypal']:providers},200,{'Cache-Control':'no-store'})
+  }
+  if (req.method === 'GET' && url.searchParams.get('action') === 'checkout-result') {
+    const result = String(url.searchParams.get('result') || '')
+    try {
+      if (result === 'paypal-return' || result === 'subscription-return') {
+        const sessionId = String(url.searchParams.get('session_id') || '')
+        const providerId = String(url.searchParams.get(result === 'paypal-return' ? 'token' : 'subscription_id') || url.searchParams.get('token') || '')
+        const {data:session,error} = await admin.from('checkout_sessions').select('*').eq('id',sessionId).eq('provider','paypal').maybeSingle()
+        if (error) throw error
+        if (!session || !providerId || session.provider_order_id !== providerId) throw new Error('This payment could not be verified.')
+        if (result === 'paypal-return') await completeSession(session.id,providerId,session.user_id,session.environment)
+        else {
+          const subscription = await verifyPaypalSubscription(session,providerId)
+          if (subscription.status !== 'ACTIVE') throw new Error('PayPal has not activated this subscription yet.')
+        }
+        return json({status:'complete',title:result==='paypal-return'?'Payment complete':'Subscription active',message:result==='paypal-return'?'Your payment was confirmed. You can close this page.':'PayPal confirmed your subscription. You can close this page.'},200,{'Cache-Control':'no-store'})
+      }
+      if (result === 'paychangu-return') {
+        const txRef = String(url.searchParams.get('tx_ref') || '')
+        const {data:session,error} = await admin.from('checkout_sessions').select('*').eq('provider','paychangu').eq('provider_order_id',txRef).maybeSingle()
+        if (error) throw error
+        if (!session) throw new Error('This payment could not be verified. Please contact the seller before retrying.')
+        await verifyPaychanguTransaction(session)
+        return json({status:'complete',title:'Payment complete',message:'Your payment was confirmed by PayChangu. You can close this page.'},200,{'Cache-Control':'no-store'})
+      }
+      return json({status:'cancelled',title:'Payment cancelled',message:'No payment was captured. You can return to the payment page to try again.'},200,{'Cache-Control':'no-store'})
+    } catch (error) {
+      return json({status:'pending',title:'Payment pending verification',message:error instanceof Error?error.message:'Please contact the seller before retrying.'},409,{'Cache-Control':'no-store'})
+    }
+  }
   if (req.method === 'POST' && url.searchParams.get('action') === 'paypal-webhook') {
     try { return await receivePaypalWebhook(req) }
     catch (error) { console.error('paypal webhook:',error); return json({error:'Webhook processing failed'},500) }
@@ -237,25 +293,36 @@ Deno.serve(async (req) => {
     catch (error) { console.error('paychangu webhook:',error); return json({error:'Webhook processing failed'},500) }
   }
   if (req.method === 'POST' && url.searchParams.get('action') === 'create-order') {
+    const formRequest = !(req.headers.get('content-type') || '').includes('application/json')
+    let checkoutReturn = `${publicSite}/`
+    const checkoutFailure = (message:string,status=400) => {
+      if (formRequest) {
+        const target = new URL(checkoutReturn)
+        target.searchParams.set('checkout_error',message.slice(0,220))
+        return Response.redirect(target.toString(),303)
+      }
+      return json({error:message},status)
+    }
     try {
       let input: any
       if ((req.headers.get('content-type') || '').includes('application/json')) input = await req.json()
       else { const form = await req.formData(); input = Object.fromEntries(form.entries()) }
       const slug = String(input.slug || '')
+      const username = String(input.username || '').trim().toLowerCase()
+      if (/^[a-z0-9][a-z0-9-]{2,29}$/.test(username) && /^[a-z0-9]{8,32}$/.test(slug)) checkoutReturn = `${publicSite}/${encodeURIComponent(username)}/${encodeURIComponent(slug)}`
       const {data:link,error} = await admin.from('payment_links').select('id,user_id,label,amount_mode,amount,currency,environment,status,billing_interval,provider_plan_id').eq('slug',slug).maybeSingle()
       if (error) throw error
-      if (!link || link.status !== 'active') return json({error:'This payment link is unavailable.'},404)
+      if (!link || link.status !== 'active') return checkoutFailure('This payment link is unavailable.',404)
       const amount = link.amount_mode === 'customer' ? Number(input.amount) : Number(link.amount)
-      if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000 || Math.abs(amount * 100 - Math.round(amount * 100)) >= 1e-7) return html('Enter an amount','<h1>Enter a valid amount</h1><p>Choose an amount greater than zero, up to two decimal places, and no more than 1,000,000.</p><a href="javascript:history.back()">Go back</a>')
+      if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000 || Math.abs(amount * 100 - Math.round(amount * 100)) >= 1e-7) return checkoutFailure('Enter an amount greater than zero, up to two decimal places, and no more than 1,000,000.')
       const provider = link.billing_interval ? 'paypal' : input.provider === 'paypal' ? 'paypal' : 'paychangu'
       const email = String(input.email || '').trim().toLowerCase().slice(0,254)
       const name = String(input.name || '').trim().slice(0,120)
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !name) return json({error:'Enter your name and a valid email.'},400)
-      if(provider==='paypal' && !['USD','EUR','GBP'].includes(link.currency)) return html('Currency not supported','<h1>Currency not supported</h1><p>The seller has not enabled a PayPal checkout for this currency. Choose another provider or contact the seller.</p>')
-      if(provider==='paychangu' && (!Number.isInteger(amount) || !['MWK','USD'].includes(link.currency))) return html('Amount not supported','<h1>Amount not supported</h1><p>PayChangu accepts whole-number MWK or USD amounts. Choose a whole amount, or contact the seller.</p><a href="javascript:history.back()">Go back</a>')
+      if(provider==='paypal' && !['USD','EUR','GBP'].includes(link.currency)) return checkoutFailure('PayPal does not accept this currency. Choose another payment method or contact the seller.')
+      if(provider==='paychangu' && (!Number.isInteger(amount) || !['MWK','USD'].includes(link.currency))) return checkoutFailure('PayChangu accepts whole-number MWK or USD amounts. Choose a whole amount, or contact the seller.')
       const {data:session,error:sessionError} = await admin.from('checkout_sessions').insert({user_id:link.user_id,payment_link_id:link.id,provider,environment:link.environment,amount,currency:link.currency,customer_name:name,customer_email:email}).select('id').single()
       if (sessionError) throw sessionError
-      const origin = `${new URL(req.url).origin}/functions/v1/checkout`
       const providerWebhook = `${apiSite}/functions/v1/checkout`
       if(provider==='paypal') {
         const account = await paypalAccount(link.user_id,link.environment)
@@ -263,14 +330,14 @@ Deno.serve(async (req) => {
         if(link.billing_interval) {
           if(!link.provider_plan_id) throw new Error('This subscription plan is not configured. Please contact the seller.')
           const names = name.split(/\s+/)
-          const subscription = await paypalRequest(base,token,'/v1/billing/subscriptions','POST',{plan_id:link.provider_plan_id,custom_id:session.id,subscriber:{name:{given_name:names[0] || name,surname:names.slice(1).join(' ') || names[0] || name},email_address:email},application_context:{brand_name:'Yenda Pay',user_action:'SUBSCRIBE_NOW',shipping_preference:'NO_SHIPPING',return_url:`${origin}?action=subscription-return&session_id=${session.id}`,cancel_url:`${origin}?action=cancel&session_id=${session.id}`}},{'PayPal-Request-Id':`yenda-subscribe-${session.id}`})
+          const subscription = await paypalRequest(base,token,'/v1/billing/subscriptions','POST',{plan_id:link.provider_plan_id,custom_id:session.id,subscriber:{name:{given_name:names[0] || name,surname:names.slice(1).join(' ') || names[0] || name},email_address:email},application_context:{brand_name:'Yenda Pay',user_action:'SUBSCRIBE_NOW',shipping_preference:'NO_SHIPPING',return_url:`${publicSite}/?checkout=subscription-return&session_id=${session.id}`,cancel_url:`${publicSite}/?checkout=cancel`}},{'PayPal-Request-Id':`yenda-subscribe-${session.id}`})
           const approval = subscription.links?.find((item:any)=>item.rel === 'approve')?.href
           if(!approval || !subscription.id) throw new Error('PayPal did not return a subscription approval link.')
           const {error:updateError} = await admin.from('checkout_sessions').update({provider_order_id:subscription.id}).eq('id',session.id)
           if(updateError) throw updateError
           return Response.redirect(approval,303)
         }
-        const order = await paypalRequest(base,token,'/v2/checkout/orders','POST',{intent:'CAPTURE',purchase_units:[{reference_id:session.id,custom_id:session.id,description:link.label.slice(0,127),amount:{currency_code:link.currency,value:amount.toFixed(2)}}],payment_source:{paypal:{experience_context:{brand_name:'Yenda Pay',user_action:'PAY_NOW',shipping_preference:'NO_SHIPPING',return_url:`${origin}?action=return&session_id=${session.id}`,cancel_url:`${origin}?action=cancel&session_id=${session.id}`}}}},{'PayPal-Request-Id':`yenda-order-${session.id}`})
+        const order = await paypalRequest(base,token,'/v2/checkout/orders','POST',{intent:'CAPTURE',purchase_units:[{reference_id:session.id,custom_id:session.id,description:link.label.slice(0,127),amount:{currency_code:link.currency,value:amount.toFixed(2)}}],payment_source:{paypal:{experience_context:{brand_name:'Yenda Pay',user_action:'PAY_NOW',shipping_preference:'NO_SHIPPING',return_url:`${publicSite}/?checkout=paypal-return&session_id=${session.id}`,cancel_url:`${publicSite}/?checkout=cancel`}}}},{'PayPal-Request-Id':`yenda-order-${session.id}`})
         const approval = order.links?.find((item:any)=>item.rel === 'payer-action' || item.rel === 'approve')?.href
         if (!approval) throw new Error('PayPal did not return a checkout approval link.')
         const {error:updateError} = await admin.from('checkout_sessions').update({provider_order_id:order.id}).eq('id',session.id)
@@ -281,7 +348,7 @@ Deno.serve(async (req) => {
       const txRef = session.id
       await admin.from('checkout_sessions').update({provider_order_id:txRef}).eq('id',session.id)
       const parts = name.split(/\s+/)
-      const response = await fetch('https://api.paychangu.com/payment',{method:'POST',headers:{Authorization:`Bearer ${account.credential}`,Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify({amount:String(amount),currency:link.currency,tx_ref:txRef,first_name:parts[0],last_name:parts.slice(1).join(' '),email,callback_url:`${providerWebhook}?action=paychangu-callback`,return_url:`${origin}?action=paychangu-return`,customization:{title:'Yenda Pay',description:link.label},meta:{checkout_session_id:session.id}})})
+      const response = await fetch('https://api.paychangu.com/payment',{method:'POST',headers:{Authorization:`Bearer ${account.credential}`,Accept:'application/json','Content-Type':'application/json'},body:JSON.stringify({amount:String(amount),currency:link.currency,tx_ref:txRef,first_name:parts[0],last_name:parts.slice(1).join(' '),email,callback_url:`${providerWebhook}?action=paychangu-callback`,return_url:`${publicSite}/?checkout=paychangu-return`,customization:{title:'Yenda Pay',description:link.label},meta:{checkout_session_id:session.id}})})
       const result = await response.json().catch(()=>({}))
       const checkout = result.data?.checkout_url
       const providerMode = String(result.data?.data?.mode || result.data?.mode || '').toLowerCase()
@@ -289,7 +356,7 @@ Deno.serve(async (req) => {
       if(!response.ok || result.status!=='success' || !checkout) throw new Error(result.message || 'PayChangu could not create this checkout.')
       if(!expectedModes.includes(providerMode)) throw new Error(`PayChangu returned ${providerMode || 'an unknown'} mode for this ${link.environment==='test'?'Sandbox':'Live'} payment. Check the connected API key.`)
       return Response.redirect(checkout,303)
-    } catch (error) { console.error('create checkout:',error); return html('Checkout unavailable',`<h1>Checkout unavailable</h1><p>${String(error instanceof Error?error.message:'Please try again.').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]!))}</p><a href="javascript:history.back()">Go back</a>`) }
+    } catch (error) { console.error('create checkout:',error); return checkoutFailure(error instanceof Error?error.message:'Please try again.',500) }
   }
   if (req.method === 'GET') {
     const action = url.searchParams.get('action')
