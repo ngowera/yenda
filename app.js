@@ -696,10 +696,18 @@ supabase.auth.onAuthStateChange((_event, session) => {
     workspaceData = { products: [], payment_links: [], connectors: [], subscriptions: [], invoices: [], developer_apps: [], api_keys: [], webhook_endpoints: [], webhook_deliveries: [] };
   }
 });
-const { data: { session } } = await supabase.auth.getSession();
-setSignedIn(session?.user || null);
+
+setSignedIn(null);
 window.__YENDA_APP_READY__ = true;
 window.dispatchEvent(new Event("yenda-app-ready"));
 const requestedView = location.hash.slice(1);
 setView(viewDetails[requestedView] ? requestedView : "overview");
-if (session?.user) await loadPayments();
+try {
+  const { data: { session }, error } = await supabase.auth.getSession();
+  if (error) throw error;
+  setSignedIn(session?.user || null);
+  if (session?.user) await loadPayments();
+} catch (error) {
+  setSignedIn(null);
+  showToast(error.message || "Could not restore your session. Please sign in again.");
+}
