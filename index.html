@@ -13,21 +13,36 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <section class="auth-gate" id="authGate" aria-labelledby="authTitle" hidden>
-      <form class="auth-card" id="authForm">
+    <section class="auth-gate" id="startupGate" aria-live="polite">
+      <div class="auth-card">
         <div class="auth-brand"><span class="brand-mark"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6 18.2 13.4 5h7.2L13.2 18h6.1L11.5 29H5.4l5.2-8.2H6z" fill="currentColor"/><path d="M19 18.3h7.5l-5.2 9.2h-7.5z" fill="currentColor" opacity=".58"/></svg></span>Yenda Pay</div>
         <p class="eyebrow">SECURE MERCHANT DASHBOARD</p>
-        <h1 id="authTitle">Sign in to Yenda Pay</h1>
-        <p class="auth-copy">Your payment records are private to your account.</p>
-        <input id="authMode" type="hidden" value="signin" />
-        <label id="authNameField" hidden>Full name<input id="authName" name="name" autocomplete="name" maxlength="100" /></label>
-        <label>Email<input name="email" type="email" required autocomplete="email" maxlength="254" /></label>
-        <label>Password<input name="password" type="password" required autocomplete="current-password" minlength="10" maxlength="128" /></label>
-        <button class="button button-primary auth-submit" id="authSubmit" type="submit">Sign in</button>
-        <p class="auth-message" id="authMessage" role="status" aria-live="polite"></p>
-        <button class="auth-toggle" id="authToggle" type="button">Create an account</button>
-        <p class="auth-footnote">Use a unique password. Test payments are records only; they do not move money.</p>
-      </form>
+        <h1 id="startupTitle">Starting Yenda Pay…</h1>
+        <p class="auth-copy" id="startupMessage">Connecting to your secure workspace.</p>
+        <button class="button button-primary auth-submit" id="startupReload" type="button" hidden>Reload page</button>
+      </div>
+    </section>
+    <section class="auth-gate auth-layout" id="authGate" aria-labelledby="authTitle" hidden>
+      <div class="auth-form-panel">
+        <form class="auth-card" id="authForm">
+          <div class="auth-brand"><span class="brand-mark"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6 18.2 13.4 5h7.2L13.2 18h6.1L11.5 29H5.4l5.2-8.2H6z" fill="currentColor"/><path d="M19 18.3h7.5l-5.2 9.2h-7.5z" fill="currentColor" opacity=".58"/></svg></span>Yenda Pay</div>
+          <p class="eyebrow">SECURE MERCHANT DASHBOARD</p>
+          <div class="auth-heading"><h1 id="authTitle">Sign in</h1><p class="auth-copy" id="authCopy">Please log in to continue to your account.</p></div>
+          <input id="authMode" type="hidden" value="signin" />
+          <label id="authNameField" hidden>Full name<input id="authName" name="name" autocomplete="name" maxlength="100" placeholder="Your name" /></label>
+          <label>Email<input name="email" type="email" required autocomplete="username" maxlength="254" placeholder="you@example.com" /></label>
+          <div class="auth-field"><label for="authPassword">Password</label><span class="password-control"><input id="authPassword" name="password" type="password" required autocomplete="current-password" minlength="10" maxlength="128" placeholder="Enter your password" /><button class="password-toggle" id="passwordToggle" type="button" aria-label="Show password" aria-pressed="false">Show</button></span></div>
+          <button class="button button-primary auth-submit" id="authSubmit" type="submit">Sign in</button>
+          <p class="auth-message" id="authMessage" role="status" aria-live="polite"></p>
+          <p class="auth-toggle-row"><span id="authTogglePrompt">Need an account?</span> <button class="auth-toggle" id="authToggle" type="button">Create one</button></p>
+          <p class="auth-footnote">Your payment records are private to your account. Use a unique password.</p>
+        </form>
+      </div>
+      <aside class="auth-visual" aria-label="Yenda Pay helps businesses accept payments online">
+        <img class="auth-visual-image" src="assets/auth-payment.jpeg" alt="Business owner using a laptop and payment card in a bright workspace" />
+        <div class="auth-visual-shade"></div>
+        <div class="auth-visual-copy"><p class="eyebrow">PAYMENTS THAT MOVE YOU</p><h2>Make every payment feel effortless.</h2><p>Collect securely, follow transactions, and grow your business with Yenda Pay.</p></div>
+      </aside>
     </section>
 
     <div class="app-shell" hidden>
@@ -82,6 +97,7 @@
 
     <div class="modal-backdrop" id="modalBackdrop" hidden><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><div class="modal-header"><div><p class="eyebrow">HOSTED CHECKOUT</p><h2 id="modalTitle">Create a checkout</h2></div><button class="close-button" id="closeModal" aria-label="Close">×</button></div><p class="modal-intro">Creates a hosted checkout link using a connected provider in the currently selected mode.</p><form id="paymentForm"><label>Payment description<input name="label" maxlength="120" required placeholder="e.g. Website design" /></label><div class="form-row"><label>Amount<input name="amount" type="number" min="0.01" max="1000000" step="0.01" required placeholder="0.00" /></label><label>Currency<select name="currency"><option value="USD">USD — US Dollar</option><option value="MWK">MWK — Malawi Kwacha</option><option value="EUR">EUR — Euro</option><option value="GBP">GBP — British Pound</option></select></label></div><div class="test-notice"><span>ⓘ</span><p>Sandbox payments do not move real money. Live payments charge real customers through your connected Live provider.</p></div><div class="modal-actions"><button type="button" class="button button-secondary" id="cancelModal">Cancel</button><button type="submit" class="button button-primary">Continue to checkout <span>→</span></button></div></form></section></div>
     <div class="toast" id="toast" role="status"></div>
+    <script src="startup.js" defer></script>
     <script type="module" src="app.js"></script>
   </body>
 </html>

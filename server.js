@@ -22,9 +22,11 @@ const files = new Map([
   ["/", "index.html"],
   ["/index.html", "index.html"],
   ["/app.js", "app.js"],
+  ["/startup.js", "startup.js"],
   ["/styles.css", "styles.css"],
+  ["/assets/auth-payment.jpeg", "assets/auth-payment.jpeg"],
 ]);
-const contentTypes = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8" };
+const contentTypes = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".svg": "image/svg+xml", ".jpeg": "image/jpeg" };
 
 const server = http.createServer(async (request, response) => {
   const path = new URL(request.url, "http://localhost").pathname;

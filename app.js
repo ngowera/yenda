@@ -351,22 +351,27 @@ document.querySelector("#authForm").addEventListener("submit", async (event) => 
   const button = document.querySelector("#authSubmit");
   button.disabled = true;
   button.textContent = signup ? "Creating account…" : "Signing in…";
-  const result = signup
-    ? await supabase.auth.signUp({ email, password, options: { data: { full_name: name } } })
-    : await supabase.auth.signInWithPassword({ email, password });
-  button.disabled = false;
-  button.textContent = signup ? "Create account" : "Sign in";
-  if (result.error) {
-    document.querySelector("#authMessage").textContent = result.error.message;
-    return;
+  try {
+    const result = signup
+      ? await supabase.auth.signUp({ email, password, options: { data: { full_name: name } } })
+      : await supabase.auth.signInWithPassword({ email, password });
+    if (result.error) {
+      document.querySelector("#authMessage").textContent = result.error.message;
+      return;
+    }
+    if (signup && !result.data.session) {
+      document.querySelector("#authMessage").textContent = "Check your email to confirm your account, then sign in.";
+      return;
+    }
+    document.querySelector("#authMessage").textContent = "";
+    setSignedIn(result.data.user);
+    await loadPayments();
+  } catch (error) {
+    document.querySelector("#authMessage").textContent = error.message || "Could not connect. Check your connection and try again.";
+  } finally {
+    button.disabled = false;
+    button.textContent = document.querySelector("#authMode").value === "signup" ? "Create account" : "Sign in";
   }
-  if (signup && !result.data.session) {
-    document.querySelector("#authMessage").textContent = "Check your email to confirm your account, then sign in.";
-    return;
-  }
-  document.querySelector("#authMessage").textContent = "";
-  setSignedIn(result.data.user);
-  await loadPayments();
 });
 
 document.querySelector("#authToggle").addEventListener("click", () => {
@@ -374,9 +379,26 @@ document.querySelector("#authToggle").addEventListener("click", () => {
   document.querySelector("#authMode").value = signup ? "signup" : "signin";
   document.querySelector("#authNameField").hidden = !signup;
   document.querySelector("#authName").required = signup;
+  document.querySelector("#authPassword").autocomplete = signup ? "new-password" : "current-password";
+  document.querySelector("#authTitle").textContent = signup ? "Create your account" : "Sign in";
+  document.querySelector("#authCopy").textContent = signup ? "Set up your secure Yenda Pay workspace." : "Please log in to continue to your account.";
   document.querySelector("#authSubmit").textContent = signup ? "Create account" : "Sign in";
-  document.querySelector("#authToggle").textContent = signup ? "Already have an account? Sign in" : "Create an account";
+  document.querySelector("#authTogglePrompt").textContent = signup ? "Already have an account?" : "Need an account?";
+  document.querySelector("#authToggle").textContent = signup ? "Sign in" : "Create one";
+  document.querySelector("#authPassword").type = "password";
+  document.querySelector("#passwordToggle").textContent = "Show";
+  document.querySelector("#passwordToggle").setAttribute("aria-label", "Show password");
+  document.querySelector("#passwordToggle").setAttribute("aria-pressed", "false");
   document.querySelector("#authMessage").textContent = "";
+});
+
+document.querySelector("#passwordToggle").addEventListener("click", () => {
+  const password = document.querySelector("#authPassword");
+  const visible = password.type === "password";
+  password.type = visible ? "text" : "password";
+  document.querySelector("#passwordToggle").textContent = visible ? "Hide" : "Show";
+  document.querySelector("#passwordToggle").setAttribute("aria-label", `${visible ? "Hide" : "Show"} password`);
+  document.querySelector("#passwordToggle").setAttribute("aria-pressed", String(visible));
 });
 
 document.querySelector("#profileButton").addEventListener("click", async () => {
@@ -676,6 +698,8 @@ supabase.auth.onAuthStateChange((_event, session) => {
 });
 const { data: { session } } = await supabase.auth.getSession();
 setSignedIn(session?.user || null);
+window.__YENDA_APP_READY__ = true;
+window.dispatchEvent(new Event("yenda-app-ready"));
 const requestedView = location.hash.slice(1);
 setView(viewDetails[requestedView] ? requestedView : "overview");
 if (session?.user) await loadPayments();
