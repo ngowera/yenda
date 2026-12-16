@@ -49,6 +49,15 @@ function showToast(message, success = false) {
   toastTimer = setTimeout(() => toast.classList.remove("show"), 3200);
 }
 
+async function readableError(error) {
+  const response = error?.context;
+  if (response && typeof response.clone === "function") {
+    const body = await response.clone().json().catch(() => null);
+    if (typeof body?.error === "string" && body.error.trim()) return body.error;
+  }
+  return error?.message || "Request failed. Please try again.";
+}
+
 function setSignedIn(user) {
   if (currentUser?.id !== user?.id) {
     window.settingsToggles = {};
@@ -298,7 +307,7 @@ function renderExtraView() {
     const hasAccountKeyApp = workspaceData.developer_apps.some((app) => app.name === "Yenda Pay Account API" && app.platform_type === "api");
     const accountKeyCard = hasAccountKeyApp ? "" : `<section class="developer-card account-key-card"><h3>Merchant account API keys</h3><p class="developer-note">Generate one unique API key pair for this signed-in merchant account. Another account receives different keys. The same pair works in Sandbox and Live; the selected mode controls payment processing. The secret is shown once.</p><button class="button button-primary" data-action="create-account-keys">Generate my account keys</button></section>`;
     const providerWebhookBase = "https://api.yendapay.afrisoft.space/functions/v1/checkout";
-    content = `<div class="developer-stack">${accountKeyCard}<section class="developer-card"><h3>Register an app</h3><p class="developer-note">Each app gets one account-scoped publishable/secret key pair that works in both Sandbox and Live. The selected mode controls which provider credentials process the payment. Keys are generated on the server, stored as hashes, and secrets are shown only when issued.</p><form id="developerAppForm" class="resource-form"><div class="resource-form-fields"><label>App name<input name="name" maxlength="120" required placeholder="My storefront" /></label><label>Platform<select name="platform_type"><option value="website">Website</option><option value="android">Android app</option><option value="ios">iOS app</option><option value="react_native">React Native</option><option value="desktop">Desktop app</option><option value="api">API / backend</option><option value="other">Other</option></select></label></div><label>Description<input name="description" maxlength="500" placeholder="What will this app use Yenda Pay for?" /></label><button class="button button-primary" type="submit">Create app and keys</button></form>${apps || `<div class="empty-row">No integration apps yet.</div>`}</section><section class="developer-card"><h3>Your webhook endpoints</h3><p class="developer-note">Enter the HTTPS URL of your server-side webhook handler. GitHub Pages can host this dashboard, but it cannot receive webhook POST requests by itself. Keep the HMAC signing secret on your server.</p><form id="webhookForm" class="webhook-input-row"><input name="url" type="url" required placeholder="https://your-server.example/webhooks/yenda"/><button class="button button-primary" type="submit">Add endpoint</button></form><div class="webhook-list">${endpoints || `<p class="developer-note">No webhook endpoints configured.</p>`}</div>${window.newWebhookSecret ? `<div class="new-keys"><strong>Copy your webhook signing secret now</strong><code>${escapeHtml(window.newWebhookSecret)}</code><button class="small-action" data-action="copy-webhook-secret">Copy signing secret</button></div>` : ""}</section><section class="developer-card"><h3>Payment provider callbacks</h3><p class="developer-note">PayPal creates or reuses its webhook when you connect PayPal. PayChangu must be pointed to its webhook URL in <strong>Settings → API &amp; Webhooks</strong> in your PayChangu account. Use the current project URLs below until the branded API domain is activated in Supabase Custom Domains.</p><div class="developer-note">Current PayPal webhook: <code>${escapeHtml(config.url)}/functions/v1/checkout?action=paypal-webhook</code><br>Current PayChangu webhook: <code>${escapeHtml(config.url)}/functions/v1/checkout?action=paychangu-webhook</code><br>PayChangu checkout IPN callback (set automatically per payment): <code>${escapeHtml(config.url)}/functions/v1/checkout?action=paychangu-callback</code><br><br>Branded PayPal webhook after API domain setup: <code>${escapeHtml(providerWebhookBase)}?action=paypal-webhook</code><br>Branded PayChangu webhook after API domain setup: <code>${escapeHtml(providerWebhookBase)}?action=paychangu-webhook</code></div></section><section class="developer-card"><div class="key-lifecycle-row"><h3>Recent webhook deliveries</h3><button class="small-action" data-action="retry-webhooks">Retry failed deliveries</button></div>${table(["EVENT","HTTP","ATTEMPTS","RESULT"],deliveries)}</section><section class="developer-card"><h3>Hosted checkout</h3><p class="developer-note">Create one-time links or PayPal subscription links from your backend. Never ship a secret key in browser or mobile app code. Set billing_interval to monthly or yearly to create a subscription link.</p><pre class="code-sample">POST https://api.yendapay.afrisoft.space/functions/v1/merchant-api
+    content = `<div class="developer-stack">${accountKeyCard}<section class="developer-card"><h3>Register an app</h3><p class="developer-note">Each app gets one account-scoped publishable/secret key pair that works in both Sandbox and Live. The selected mode controls which provider credentials process the payment. Keys are generated on the server, stored as hashes, and secrets are shown only when issued.</p><form id="developerAppForm" class="resource-form"><div class="resource-form-fields"><label>App name<input name="name" maxlength="120" required placeholder="My storefront" /></label><label>Platform<select name="platform_type"><option value="website">Website</option><option value="android">Android app</option><option value="ios">iOS app</option><option value="react_native">React Native</option><option value="desktop">Desktop app</option><option value="api">API / backend</option><option value="other">Other</option></select></label></div><label>Description<input name="description" maxlength="500" placeholder="What will this app use Yenda Pay for?" /></label><button class="button button-primary" type="submit">Create app and keys</button></form>${apps || `<div class="empty-row">No integration apps yet.</div>`}</section><section class="developer-card"><h3>Your app's webhook destination</h3><p class="developer-note">This is where Yenda Pay sends payment events to your app. It is different from the customer checkout page. Your checkout links already use <strong>https://yendapay.afrisoft.space/{username}/{link}</strong>. Leave this field empty until you have a server endpoint that can receive HTTPS POST requests; GitHub Pages cannot receive them.</p><form id="webhookForm" class="webhook-input-row"><input name="url" type="url" required placeholder="https://your-server.example/webhooks/yenda"/><button class="button button-primary" type="submit">Add endpoint</button></form><div class="webhook-list">${endpoints || `<p class="developer-note">No app webhook destination configured.</p>`}</div>${window.newWebhookSecret ? `<div class="new-keys"><strong>Copy your webhook signing secret now</strong><code>${escapeHtml(window.newWebhookSecret)}</code><button class="small-action" data-action="copy-webhook-secret">Copy signing secret</button></div>` : ""}</section><section class="developer-card"><h3>Payment provider callbacks</h3><p class="developer-note">PayPal creates or reuses its webhook when you connect PayPal. PayChangu must be pointed to its webhook URL in <strong>Settings → API &amp; Webhooks</strong> in your PayChangu account. Use the current project URLs below until the branded API domain is activated in Supabase Custom Domains.</p><div class="developer-note">Current PayPal webhook: <code>${escapeHtml(config.url)}/functions/v1/checkout?action=paypal-webhook</code><br>Current PayChangu webhook: <code>${escapeHtml(config.url)}/functions/v1/checkout?action=paychangu-webhook</code><br>PayChangu checkout IPN callback (set automatically per payment): <code>${escapeHtml(config.url)}/functions/v1/checkout?action=paychangu-callback</code><br><br>Branded PayPal webhook after API domain setup: <code>${escapeHtml(providerWebhookBase)}?action=paypal-webhook</code><br>Branded PayChangu webhook after API domain setup: <code>${escapeHtml(providerWebhookBase)}?action=paychangu-webhook</code></div></section><section class="developer-card"><div class="key-lifecycle-row"><h3>Recent webhook deliveries</h3><button class="small-action" data-action="retry-webhooks">Retry failed deliveries</button></div>${table(["EVENT","HTTP","ATTEMPTS","RESULT"],deliveries)}</section><section class="developer-card"><h3>Hosted checkout</h3><p class="developer-note">Create one-time links or PayPal subscription links from your backend. Never ship a secret key in browser or mobile app code. Set billing_interval to monthly or yearly to create a subscription link.</p><pre class="code-sample">POST https://api.yendapay.afrisoft.space/functions/v1/merchant-api
 Authorization: Bearer sk_yenda_…
 Content-Type: application/json
 
@@ -486,7 +495,7 @@ document.querySelector("#paymentForm").addEventListener("submit", async (event) 
     closeModal();
     location.assign(data.checkout_url);
   } catch (error) {
-    showToast(`Could not save payment: ${error.message}`);
+    showToast(`Could not create checkout: ${await readableError(error)}`);
   } finally {
     button.disabled = false;
     button.innerHTML = "Continue to checkout <span>→</span>";
@@ -621,7 +630,7 @@ document.querySelector("#extraView").addEventListener("submit", async (event) =>
       showToast("Display name saved", true);
     }
   } catch (error) {
-    showToast(error.message || "Could not save the change.");
+    showToast(await readableError(error));
   }
 });
 
@@ -760,7 +769,7 @@ document.querySelector("#extraView").addEventListener("click", async (event) => 
       setSignedIn(null);
     }
   } catch (error) {
-    showToast(error.message || "Action could not be completed.");
+    showToast(await readableError(error));
   }
 });
 

@@ -168,11 +168,13 @@ Deno.serve(async (req) => {
       const currency = String(product?.currency || body.currency || 'USD')
       const environment = body.environment === 'live' ? 'live' : 'test'
       if ((amountMode === 'fixed' && !isValidAmount(Number(amount))) || !['USD','EUR','GBP','MWK'].includes(currency)) return json({ error: 'Invalid amount or currency. Use no more than two decimal places.' }, 400)
+      const {data:merchantProfile} = await admin.from('merchant_profiles').select('username').eq('user_id',user.id).maybeSingle()
       const {data:available,error:availableError}=await admin.from('provider_accounts').select('provider').eq('user_id',user.id).eq('environment',environment).limit(1)
       if(availableError) throw availableError
-      if(!available?.length) return json({error:`Connect a ${environment==='test'?'Sandbox':'Live'} payment provider before creating checkout.`},409)
-      const {data:merchantProfile} = await admin.from('merchant_profiles').select('username').eq('user_id',user.id).maybeSingle()
-      if(!merchantProfile?.username) return json({error:'Set your payment page username in Settings before creating links.'},409)
+      const setupNeeded: string[] = []
+      if(!merchantProfile?.username) setupNeeded.push('set your payment page username in Settings')
+      if(!available?.length) setupNeeded.push(`connect a ${environment==='test'?'Sandbox':'Live'} provider in Connectors`)
+      if(setupNeeded.length) return json({error:`Before creating a payable link, ${setupNeeded.join(' and ')}.`},409)
       const billingInterval = ['monthly','yearly'].includes(body.billing_interval) ? body.billing_interval : null
       if (amountMode === 'customer' && billingInterval) return json({error:'Payer-entered amounts are available for one-time payments only.'},400)
       if(product?.billing_type==='one_time' && billingInterval) return json({error:'This product is set up for a one-time payment.'},400)
