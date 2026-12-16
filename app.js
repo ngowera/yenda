@@ -254,16 +254,18 @@ function renderExtraView() {
     const rows = workspaceData.payment_links.map((link) => {
       const url = checkoutUrl(link.slug);
       const active = link.status === "active";
-      return `<article class="link-row"><div class="link-main"><strong>${escapeHtml(link.label)}</strong><span class="link-url">${url}</span></div><strong class="link-amount">${money(Number(link.amount), link.currency)}${link.billing_interval ? ` / ${link.billing_interval==='monthly'?'month':'year'}` : ''}</strong><span class="key-chip">${link.environment === "live" ? "Live" : "Sandbox"}</span><span class="status ${active ? "succeeded" : "failed"}">${active ? "Active" : "Off"}</span><div class="link-actions"><button class="small-action" data-action="copy-link" data-slug="${escapeHtml(link.slug)}">Copy</button><button class="small-action" data-action="toggle-link" data-id="${escapeHtml(link.id)}" data-status="${active ? "active" : "inactive"}">${active ? "Turn off" : "Turn on"}</button></div></article>`;
+      const product = workspaceData.products.find((item) => item.id === link.product_id);
+      return `<article class="link-row"><div class="link-main"><strong>${escapeHtml(link.label)}</strong>${product ? `<span class="cell-sub">Product: ${escapeHtml(product.name)}</span>` : ""}<span class="link-url">${escapeHtml(url)}</span></div><strong class="link-amount">${money(Number(link.amount), link.currency)}${link.billing_interval ? ` / ${link.billing_interval==='monthly'?'month':'year'}` : ''}</strong><span class="key-chip">${link.environment === "live" ? "Live" : "Sandbox"}</span><span class="status ${active ? "succeeded" : "failed"}">${active ? "Active" : "Off"}</span><div class="link-actions"><button class="small-action" data-action="copy-link" data-slug="${escapeHtml(link.slug)}">Copy</button><button class="small-action" data-action="toggle-link" data-id="${escapeHtml(link.id)}" data-status="${active ? "active" : "inactive"}">${active ? "Turn off" : "Turn on"}</button></div></article>`;
     }).join("");
-    content = `<form id="paymentLinkForm" class="link-create-card"><label>What is it for?<input name="label" required maxlength="120" placeholder="e.g. Website design" /></label><label>Amount<input name="amount" type="number" min="0.01" max="1000000" step="0.01" required placeholder="5000" /></label><label>Currency<select name="currency"><option value="USD">USD — US Dollar</option><option value="EUR">EUR — Euro</option><option value="GBP">GBP — British Pound</option><option value="MWK">MWK — Malawi Kwacha</option></select></label><label>Billing<select name="billing_interval"><option value="">One-time</option><option value="monthly">Monthly subscription</option><option value="yearly">Yearly subscription</option></select></label><button class="button button-primary" type="submit">Create link</button><p class="link-form-message">${workspaceData.merchant_profile?.username ? "Links use your yendapay.afrisoft.space username URL. Recurring checkout uses the connected PayPal account; one-time checkout uses compatible connected providers." : "First set your unique payment page username in Settings. New links use yendapay.afrisoft.space/username."}</p></form><div class="link-list">${rows || `<div class="empty-row">No links yet. Create a checkout link to get started.</div>`}</div><p class="security-note">Payment status is verified server-side before appearing in your payment records.</p>`;
+    const productOptions = workspaceData.products.filter((product) => product.active).map((product) => `<option value="${escapeHtml(product.id)}">${escapeHtml(product.name)} · ${money(Number(product.price), product.currency)}</option>`).join("");
+    content = `<form id="paymentLinkForm" class="link-create-card"><label>Product (optional)<select name="product_id"><option value="">Custom payment</option>${productOptions}</select></label><label>What is it for?<input name="label" required maxlength="120" placeholder="e.g. Website design" /></label><label>Amount<input name="amount" type="number" min="0.01" max="1000000" step="0.01" required placeholder="5000" /></label><label>Currency<select name="currency"><option value="USD">USD — US Dollar</option><option value="EUR">EUR — Euro</option><option value="GBP">GBP — British Pound</option><option value="MWK">MWK — Malawi Kwacha</option></select></label><label>Billing<select name="billing_interval"><option value="">One-time</option><option value="monthly">Monthly subscription</option><option value="yearly">Yearly subscription</option></select></label><button class="button button-primary" type="submit">Create link</button><p class="link-form-message">${workspaceData.merchant_profile?.username ? "Links use your yendapay.afrisoft.space username URL. Recurring checkout uses the connected PayPal account; one-time checkout uses compatible connected providers." : "First set your unique payment page username in Settings. New links use yendapay.afrisoft.space/username."}</p></form><div class="link-list">${rows || `<div class="empty-row">No links yet. Create a checkout link to get started.</div>`}</div><p class="security-note">Payment status is verified server-side before appearing in your payment records.</p>`;
   } else if (activeView === "connectors") {
     const connectorCard = (provider, label, description) => {
       const test = providerState.providers.find((item) => item.provider === provider && item.environment === "test");
       const live = providerState.providers.find((item) => item.provider === provider && item.environment === "live");
       const modeText = [test && "Sandbox", live && "Live"].filter(Boolean).join(" + ") || "Not connected";
       const key = provider === "paypal" ? "paypal" : "paychangu";
-      return `<article class="connector-design-card"><div class="connector-card-top"><span class="connector-mark">${provider === "paypal" ? "PP" : "PC"}</span><span class="status ${test || live ? "succeeded" : "failed"}">${modeText}</span></div><div><h3>${label}</h3><p>${description}</p></div><form class="connector-credentials" data-provider="${key}"><label>Mode<select name="environment"><option value="test">Sandbox / Test</option><option value="live">Live</option></select></label>${provider === "paypal" ? `<label>Client ID<input name="client_id" autocomplete="off" required></label><label>Client secret<input name="client_secret" type="password" autocomplete="new-password" required></label><label>PayPal webhook ID<input name="webhook_id" autocomplete="off" required></label>` : `<label>Secret API key<input name="api_key" type="password" autocomplete="new-password" required></label><label>Webhook secret (optional)<input name="webhook_secret" type="password" autocomplete="new-password"></label>`}<button class="button button-primary" type="submit">Verify and connect</button></form></article>`;
+      return `<article class="connector-design-card"><div class="connector-card-top"><span class="connector-mark">${provider === "paypal" ? "PP" : "PC"}</span><span class="status ${test || live ? "succeeded" : "failed"}">${modeText}</span></div><div><h3>${label}</h3><p>${description}</p></div><form class="connector-credentials" data-provider="${key}"><label>Mode<select name="environment"><option value="test">Sandbox / Test</option><option value="live">Live</option></select></label>${provider === "paypal" ? `<label>Client ID<input name="client_id" autocomplete="off" required></label><label>Client secret<input name="client_secret" type="password" autocomplete="new-password" required></label><label>PayPal webhook ID<input name="webhook_id" autocomplete="off" required></label>` : `<label>Secret API key<input name="api_key" type="password" autocomplete="new-password" required></label><label>Webhook verification secret<input name="webhook_secret" type="password" autocomplete="new-password" required></label>`}<button class="button button-primary" type="submit">Verify and connect</button></form></article>`;
     };
     content = `<div class="connector-design-grid">${connectorCard("paychangu","PayChangu","Hosted checkout for Malawi and international payments. Uses separate Test and Live API keys; the selected key determines the provider mode.")}${connectorCard("paypal","PayPal","Orders v2 hosted checkout. Uses separate Sandbox and Live app credentials.")}<article class="connector-design-card"><div class="connector-card-top"><span class="connector-mark">SB</span><span class="status succeeded">Managed</span></div><div><h3>Supabase</h3><p>Stores your Yenda Pay accounts, products, checkout sessions, and payment records.</p></div><button class="button button-secondary" disabled>Connected</button></article></div><p class="security-note">Credentials are sent only to the Edge Function and stored in Supabase Vault. Other gateways need their own server adapter before their keys can process payments.</p>`;
   } else if (activeView === "developers") {
@@ -278,7 +280,7 @@ function renderExtraView() {
       const keyControls = `<div class="key-lifecycle-row"><strong>API keys</strong><span>${hasUniversalPair ? "Active in Sandbox and Live" : exists ? "Active for this mode · replace once for both" : "Not generated"}</span><button class="small-action" data-action="rotate-api-keys" data-id="${escapeHtml(app.id)}">${exists ? "Replace keys" : "Generate keys"}</button>${exists ? `<button class="small-action danger-action" data-action="delete-api-keys" data-id="${escapeHtml(app.id)}">Delete keys</button>` : ""}${fresh ? `<div class="new-keys"><strong>Copy these now. The secret is shown only this time.</strong><code>Publishable: ${escapeHtml(fresh.publishable)}</code><code>Secret: ${escapeHtml(fresh.secret)}</code><button class="small-action" data-action="copy-env-keys" data-id="${escapeHtml(app.id)}" data-environment="both">Copy key pair</button></div>` : ""}</div>`;
       return `<article class="app-record"><div><strong>${escapeHtml(app.name)}</strong><span class="cell-sub">${escapeHtml(platformLabels[app.platform_type] || app.platform_type)} · created ${new Date(app.created_at).toLocaleDateString()}</span></div><div class="key-chips">${visibleKeys || "No active keys"}</div><div class="key-lifecycle">${keyControls}</div></article>`;
     }).join("");
-    const endpoints = workspaceData.webhook_endpoints.map((item) => `<article class="app-record"><div><strong>${escapeHtml(item.url)}</strong><span class="cell-sub">${item.enabled ? "Enabled" : "Disabled"} · ${new Date(item.created_at).toLocaleDateString()}</span></div></article>`).join("");
+    const endpoints = workspaceData.webhook_endpoints.map((item) => `<article class="app-record"><div><strong>${escapeHtml(item.url)}</strong><span class="cell-sub">${item.enabled ? "Enabled" : "Disabled"} · ${new Date(item.created_at).toLocaleDateString()}</span></div><div class="link-actions"><button class="small-action" data-action="test-webhook" data-id="${escapeHtml(item.id)}">Send test</button><button class="small-action" data-action="toggle-webhook" data-id="${escapeHtml(item.id)}" data-enabled="${item.enabled}">${item.enabled ? "Pause" : "Enable"}</button><button class="small-action danger-action" data-action="delete-webhook" data-id="${escapeHtml(item.id)}">Delete</button></div></article>`).join("");
     const deliveries = workspaceData.webhook_deliveries.slice(0,10).map((item) => `<tr><td><code>${escapeHtml(item.event_type)}</code></td><td>${escapeHtml(item.last_status_code || "Pending")}</td><td>${escapeHtml(item.attempt_count)}</td><td>${item.delivered_at ? "Delivered" : escapeHtml(item.last_error || "Queued")}</td></tr>`).join("");
     const hasAccountKeyApp = workspaceData.developer_apps.some((app) => app.name === "Yenda Pay Account API" && app.platform_type === "api");
     const accountKeyCard = hasAccountKeyApp ? "" : `<section class="developer-card account-key-card"><h3>Merchant account API keys</h3><p class="developer-note">Generate one unique API key pair for this signed-in merchant account. Another account receives different keys. The same pair works in Sandbox and Live; the selected mode controls payment processing. The secret is shown once.</p><button class="button button-primary" data-action="create-account-keys">Generate my account keys</button></section>`;
@@ -544,7 +546,7 @@ document.querySelector("#extraView").addEventListener("submit", async (event) =>
       const label = String(values.get("label") || "").trim();
       const amount = Number(values.get("amount"));
       if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000) throw new Error("Enter an amount between 0 and 1,000,000.");
-      const { data, error } = await supabase.functions.invoke("merchant-api", { body: { action:"create-checkout-link", label, amount, currency:String(values.get("currency")), billing_interval:String(values.get("billing_interval")||"") || null, environment:activeEnvironment } });
+      const { data, error } = await supabase.functions.invoke("merchant-api", { body: { action:"create-checkout-link", product_id:String(values.get("product_id") || "") || null, label, amount, currency:String(values.get("currency")), billing_interval:String(values.get("billing_interval")||"") || null, environment:activeEnvironment } });
       if (error) throw error;
       if (data?.error) throw new Error(data.error);
       await loadWorkspaceData();
@@ -558,6 +560,7 @@ document.querySelector("#extraView").addEventListener("submit", async (event) =>
       if (data?.error) throw new Error(data.error);
       await refreshProviderStatus();
       await loadWorkspaceData();
+      form.reset();
       showToast(`${form.dataset.provider === "paypal" ? "PayPal" : "PayChangu"} ${payload.environment === "live" ? "Live" : "Sandbox"} credentials verified and connected`, true);
     } else if (form.id === "developerAppForm") {
       const { data, error } = await supabase.functions.invoke("merchant-api", { body:{action:"create-app",name:String(values.get("name")||""),platform_type:String(values.get("platform_type")),description:String(values.get("description")||"")} });
@@ -602,6 +605,24 @@ document.querySelector("#extraView").addEventListener("submit", async (event) =>
     }
   } catch (error) {
     showToast(error.message || "Could not save the change.");
+  }
+});
+
+document.querySelector("#extraView").addEventListener("change", (event) => {
+  const productSelect = event.target.closest('select[name="product_id"]');
+  if (!productSelect) return;
+  const form = productSelect.form;
+  const option = productSelect.selectedOptions[0];
+  if (!productSelect.value) return;
+  const product = workspaceData.products.find((item) => item.id === productSelect.value);
+  if (!product) return;
+  form.elements.namedItem("label").value = product.name;
+  form.elements.namedItem("amount").value = Number(product.price).toString();
+  form.elements.namedItem("currency").value = product.currency;
+  if (product.billing_type === "recurring" && !form.elements.namedItem("billing_interval").value) {
+    form.elements.namedItem("billing_interval").value = "monthly";
+  } else if (product.billing_type === "one_time") {
+    form.elements.namedItem("billing_interval").value = "";
   }
 });
 
@@ -669,6 +690,26 @@ document.querySelector("#extraView").addEventListener("click", async (event) => 
       if (data?.error) throw new Error(data.error);
       await loadWorkspaceData();
       showToast("Payment link status updated on the server", true);
+    } else if (button.dataset.action === "test-webhook") {
+      const {data,error} = await supabase.functions.invoke("merchant-api",{body:{action:"test-webhook-endpoint",endpoint_id:button.dataset.id}});
+      if(error) throw error;
+      if(data?.error) throw new Error(data.error);
+      await loadWorkspaceData();
+      showToast(data.delivered ? `Test webhook delivered (HTTP ${data.status})` : `Test webhook returned HTTP ${data.status}`,data.delivered);
+    } else if (button.dataset.action === "toggle-webhook") {
+      const enabled = button.dataset.enabled !== "true";
+      const {data,error} = await supabase.functions.invoke("merchant-api",{body:{action:"set-webhook-endpoint",endpoint_id:button.dataset.id,enabled}});
+      if(error) throw error;
+      if(data?.error) throw new Error(data.error);
+      await loadWorkspaceData();
+      showToast(enabled ? "Webhook endpoint enabled" : "Webhook endpoint paused",true);
+    } else if (button.dataset.action === "delete-webhook") {
+      if(!window.confirm("Delete this webhook endpoint and its delivery history?")) return;
+      const {data,error} = await supabase.functions.invoke("merchant-api",{body:{action:"delete-webhook-endpoint",endpoint_id:button.dataset.id}});
+      if(error) throw error;
+      if(data?.error) throw new Error(data.error);
+      await loadWorkspaceData();
+      showToast("Webhook endpoint deleted",true);
     } else if (button.dataset.action === "toggle-connector") {
       showToast("Connect this provider with its credentials to enable checkout.");
     } else if (button.dataset.action === "setting-toggle") {

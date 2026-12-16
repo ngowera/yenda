@@ -30,6 +30,15 @@ async function createPaypalPlan(userId:string,environment:'test'|'live',label:st
   return String(plan.id)
 }
 
+async function getCheckoutProduct(userId: string, productId: string) {
+  const {data, error} = await admin.from('products')
+    .select('id,name,price,currency,billing_type,active')
+    .eq('id', productId).eq('user_id', userId).maybeSingle()
+  if (error) throw error
+  if (!data || !data.active) throw new Error('Choose an active product that belongs to your account.')
+  return data
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info', 'Access-Control-Allow-Methods': 'POST, OPTIONS' } })
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
@@ -41,9 +50,11 @@ Deno.serve(async (req) => {
       const {data:key,error:keyError} = await admin.from('api_keys').select('id,user_id,app_id,environment').eq('key_type','secret').eq('key_hash',await sha256(supplied)).is('revoked_at',null).maybeSingle()
       if(keyError) throw keyError
       if(!key) return json({error:'This API key is invalid or revoked.'},401)
-      const label = String(body.label || 'App checkout').trim().slice(0,120)
-      const amount = Number(body.amount)
-      const currency = String(body.currency || 'USD')
+      const productId = String(body.product_id || '') || null
+      const product = productId ? await getCheckoutProduct(key.user_id, productId) : null
+      const label = String(product?.name || body.label || 'App checkout').trim().slice(0,120)
+      const amount = Number(product?.price ?? body.amount)
+      const currency = String(product?.currency || body.currency || 'USD')
       if(!Number.isFinite(amount)||amount<=0||amount>1000000||!['USD','EUR','GBP','MWK'].includes(currency)) return json({error:'Invalid amount or currency.'},400)
       const requestedEnvironment = body.environment
       if (requestedEnvironment !== undefined && !['test','live'].includes(requestedEnvironment)) return json({error:'Environment must be test or live.'},400)
@@ -56,11 +67,13 @@ Deno.serve(async (req) => {
       const {data:merchantProfile} = await admin.from('merchant_profiles').select('username').eq('user_id',key.user_id).maybeSingle()
       if(!merchantProfile?.username) return json({error:'Set your payment page username in Settings before creating links.'},409)
       const billingInterval = ['monthly','yearly'].includes(body.billing_interval) ? body.billing_interval as 'monthly'|'yearly' : null
+      if(product?.billing_type==='one_time' && billingInterval) return json({error:'This product is set up for a one-time payment.'},400)
+      if(product?.billing_type==='recurring' && !billingInterval) return json({error:'Choose a monthly or yearly interval for this recurring product.'},400)
       if(billingInterval && (currency==='MWK' || !providers?.some((row:any)=>row.provider==='paypal'))) return json({error:'Subscriptions currently require a connected PayPal account and USD, EUR, or GBP.'},409)
       const usable = (providers||[]).some((row:any)=>row.provider==='paychangu'&&['USD','MWK'].includes(currency) || row.provider==='paypal'&&['USD','EUR','GBP'].includes(currency))
       if(!usable) return json({error:`No connected ${environment==='test'?'Sandbox':'Live'} provider accepts ${currency}.`},409)
       const providerPlanId = billingInterval ? await createPaypalPlan(key.user_id,environment,label,amount,currency,billingInterval) : null
-      const {data:link,error} = await admin.from('payment_links').insert({user_id:key.user_id,label,amount,currency,environment,status:'active',billing_interval:billingInterval,provider_plan_id:providerPlanId}).select('id,slug,label,amount,currency,environment,billing_interval').single()
+      const {data:link,error} = await admin.from('payment_links').insert({user_id:key.user_id,product_id:productId,label,amount,currency,environment,status:'active',billing_interval:billingInterval,provider_plan_id:providerPlanId}).select('id,slug,label,amount,currency,environment,billing_interval').single()
       if(error) throw error
       await admin.from('api_keys').update({last_used_at:new Date().toISOString()}).eq('id',key.id)
       const checkoutUrl = `https://yendapay.afrisoft.space/${encodeURIComponent(merchantProfile.username)}/${encodeURIComponent(link.slug)}`
@@ -141,9 +154,11 @@ Deno.serve(async (req) => {
     }
 
     if (body.action === 'create-checkout-link') {
-      const label = String(body.label || 'Dashboard test payment').trim().slice(0,120)
-      const amount = Number(body.amount)
-      const currency = String(body.currency || 'USD')
+      const productId = String(body.product_id || '') || null
+      const product = productId ? await getCheckoutProduct(user.id, productId) : null
+      const label = String(product?.name || body.label || 'Dashboard test payment').trim().slice(0,120)
+      const amount = Number(product?.price ?? body.amount)
+      const currency = String(product?.currency || body.currency || 'USD')
       const environment = body.environment === 'live' ? 'live' : 'test'
       if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000 || !['USD','EUR','GBP','MWK'].includes(currency)) return json({ error: 'Invalid amount or currency.' }, 400)
       const {data:available,error:availableError}=await admin.from('provider_accounts').select('provider').eq('user_id',user.id).eq('environment',environment).limit(1)
@@ -152,12 +167,14 @@ Deno.serve(async (req) => {
       const {data:merchantProfile} = await admin.from('merchant_profiles').select('username').eq('user_id',user.id).maybeSingle()
       if(!merchantProfile?.username) return json({error:'Set your payment page username in Settings before creating links.'},409)
       const billingInterval = ['monthly','yearly'].includes(body.billing_interval) ? body.billing_interval : null
+      if(product?.billing_type==='one_time' && billingInterval) return json({error:'This product is set up for a one-time payment.'},400)
+      if(product?.billing_type==='recurring' && !billingInterval) return json({error:'Choose a monthly or yearly interval for this recurring product.'},400)
       if(billingInterval && (currency === 'MWK' || !available.some((row:any)=>row.provider==='paypal'))) return json({error:'Subscriptions currently require a connected PayPal account and USD, EUR, or GBP. Mobile-money subscription billing is unavailable until the provider supports it.'},409)
       const usable = available.some((row:any)=>row.provider==='paychangu'&&['MWK','USD'].includes(currency) || row.provider==='paypal'&&['USD','EUR','GBP'].includes(currency))
       if(!usable) return json({error:`No connected ${environment==='test'?'Sandbox':'Live'} provider accepts ${currency}.`},409)
       if(!billingInterval && available.some((row:any)=>row.provider==='paychangu') && ['MWK','USD'].includes(currency) && !Number.isInteger(amount)) return json({error:'PayChangu checkout requires whole-number amounts.'},400)
       const paypalPlanId = billingInterval ? await createPaypalPlan(user.id,environment,label,amount,currency,billingInterval) : null
-      const { data: link, error } = await admin.from('payment_links').insert({ user_id:user.id, label, amount, currency, environment, status:'active', billing_interval:billingInterval, provider_plan_id:paypalPlanId }).select('id,slug,amount,currency,label,environment,billing_interval').single()
+      const { data: link, error } = await admin.from('payment_links').insert({ user_id:user.id, product_id:productId, label, amount, currency, environment, status:'active', billing_interval:billingInterval, provider_plan_id:paypalPlanId }).select('id,slug,amount,currency,label,environment,billing_interval').single()
       if (error) throw error
       const checkout = `https://yendapay.afrisoft.space/${encodeURIComponent(merchantProfile.username)}/${encodeURIComponent(link.slug)}`
       return json({ link, checkout_url: checkout }, 201)
@@ -218,6 +235,54 @@ Deno.serve(async (req) => {
       return json({ endpoint:data, signing_secret:signingSecret },201)
     }
 
+    if (body.action === 'test-webhook-endpoint') {
+      const endpointId = String(body.endpoint_id || '')
+      if (!endpointId) return json({error:'Choose a webhook endpoint.'},400)
+      const {data:endpoint,error:endpointError} = await admin.from('webhook_endpoints')
+        .select('id,url,signing_secret_vault_id,enabled').eq('id',endpointId).eq('user_id',user.id).maybeSingle()
+      if (endpointError) throw endpointError
+      if (!endpoint || !endpoint.enabled) return json({error:'Enable this webhook endpoint before sending a test.'},409)
+      const eventId = `evt_${crypto.randomUUID().replaceAll('-','')}`
+      const eventType = 'webhook.test'
+      const payload = JSON.stringify({id:eventId,type:eventType,created_at:new Date().toISOString(),data:{message:'This test confirms your endpoint can receive Yenda Pay events.'}})
+      const {data:delivery,error:deliveryError} = await admin.from('webhook_deliveries')
+        .insert({endpoint_id:endpoint.id,user_id:user.id,event_id:eventId,event_type:eventType,payload:JSON.parse(payload)})
+        .select('id').single()
+      if (deliveryError) throw deliveryError
+      const timestamp = `${Math.floor(Date.now()/1000)}`
+      const key = await crypto.subtle.importKey('raw',new TextEncoder().encode(await vaultRead(endpoint.signing_secret_vault_id)),{name:'HMAC',hash:'SHA-256'},false,['sign'])
+      const bytes = await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(`${timestamp}.${payload}`))
+      const signature = Array.from(new Uint8Array(bytes),value=>value.toString(16).padStart(2,'0')).join('')
+      let status:number|null = null
+      let errorText:string|null = null
+      try {
+        const response = await fetch(endpoint.url,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json','X-Yenda-Event':eventType,'X-Yenda-Signature':`t=${timestamp},v1=${signature}`},body:payload,signal:AbortSignal.timeout(8000)})
+        status = response.status
+        if (!response.ok) errorText = `HTTP ${response.status}`
+      } catch(error) { errorText = String(error).slice(0,500) }
+      const {error:updateError} = await admin.from('webhook_deliveries').update({attempt_count:1,last_status_code:status,last_error:errorText,delivered_at:errorText?null:new Date().toISOString(),next_attempt_at:new Date(Date.now()+60_000).toISOString()}).eq('id',delivery.id).eq('user_id',user.id)
+      if (updateError) throw updateError
+      return json({delivered:!errorText,status,error:errorText})
+    }
+
+    if (body.action === 'set-webhook-endpoint') {
+      const endpointId = String(body.endpoint_id || '')
+      if (!endpointId || typeof body.enabled !== 'boolean') return json({error:'Choose an endpoint and enabled state.'},400)
+      const {data,error} = await admin.from('webhook_endpoints').update({enabled:body.enabled}).eq('id',endpointId).eq('user_id',user.id).select('id,enabled').maybeSingle()
+      if (error) throw error
+      if (!data) return json({error:'Webhook endpoint not found.'},404)
+      return json({endpoint:data})
+    }
+
+    if (body.action === 'delete-webhook-endpoint') {
+      const endpointId = String(body.endpoint_id || '')
+      if (!endpointId) return json({error:'Choose a webhook endpoint.'},400)
+      const {data,error} = await admin.from('webhook_endpoints').delete().eq('id',endpointId).eq('user_id',user.id).select('id').maybeSingle()
+      if (error) throw error
+      if (!data) return json({error:'Webhook endpoint not found.'},404)
+      return json({deleted:true})
+    }
+
     if (body.action === 'retry-webhook-deliveries') {
       const now = new Date()
       const {data:pending,error:pendingError} = await admin.from('webhook_deliveries').select('id,endpoint_id,event_type,payload,attempt_count').eq('user_id',user.id).is('delivered_at',null).lte('next_attempt_at',now.toISOString()).lt('attempt_count',8).order('created_at',{ascending:true}).limit(20)
@@ -234,7 +299,7 @@ Deno.serve(async (req) => {
         let status:number|null = null
         let errorText:string|null = null
         try {
-          const response = await fetch(endpoint.url,{method:'POST',headers:{'Content-Type':'application/json','X-Yenda-Event':item.event_type,'X-Yenda-Signature':`t=${timestamp},v1=${signature}`},body:payload,signal:AbortSignal.timeout(8000)})
+          const response = await fetch(endpoint.url,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json','X-Yenda-Event':item.event_type,'X-Yenda-Signature':`t=${timestamp},v1=${signature}`},body:payload,signal:AbortSignal.timeout(8000)})
           status = response.status
           if(response.ok) delivered++
           else errorText = `HTTP ${response.status}`

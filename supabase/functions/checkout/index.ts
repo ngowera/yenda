@@ -152,7 +152,7 @@ async function emitMerchantEvent(userId: string, eventType: string, data: Record
       const timestamp = `${Math.floor(Date.now()/1000)}`
       const secret = await vaultRead(endpoint.signing_secret_vault_id)
       const signature = await sign(payload,secret,timestamp)
-      const response = await fetch(endpoint.url,{method:'POST',headers:{'Content-Type':'application/json','X-Yenda-Event':eventType,'X-Yenda-Signature':`t=${timestamp},v1=${signature}`},body:payload,signal:AbortSignal.timeout(8000)})
+      const response = await fetch(endpoint.url,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json','X-Yenda-Event':eventType,'X-Yenda-Signature':`t=${timestamp},v1=${signature}`},body:payload,signal:AbortSignal.timeout(8000)})
       await admin.from('webhook_deliveries').update({attempt_count:1,last_status_code:response.status,last_error:response.ok?null:`HTTP ${response.status}`,delivered_at:response.ok?new Date().toISOString():null,next_attempt_at:new Date(Date.now()+60_000).toISOString()}).eq('endpoint_id',endpoint.id).eq('event_id',eventId)
     } catch (error) {
       await admin.from('webhook_deliveries').update({attempt_count:1,last_error:String(error).slice(0,500),next_attempt_at:new Date(Date.now()+60_000).toISOString()}).eq('endpoint_id',endpoint.id).eq('event_id',eventId)
