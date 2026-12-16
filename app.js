@@ -7,12 +7,12 @@ const appPath = basePath && (pathname === basePath || pathname.startsWith(`${bas
   ? pathname.slice(basePath.length) || "/"
   : pathname;
 const publicRouteParts = appPath.split("/").filter(Boolean);
-if (publicRouteParts.length === 1 || publicRouteParts.length === 2) {
-  const target = new URL(`${config.url}/functions/v1/checkout`);
-  target.searchParams.set("username", publicRouteParts[0]);
-  if (publicRouteParts.length === 2) target.searchParams.set("slug", publicRouteParts[1]);
-  window.location.replace(target.toString());
-}
+const publicCheckoutRoute = (publicRouteParts.length === 1 || publicRouteParts.length === 2)
+  && /^[a-z0-9][a-z0-9-]{2,29}$/.test(publicRouteParts[0])
+  && (publicRouteParts.length === 1 || /^[a-z0-9]{8,32}$/.test(publicRouteParts[1]));
+const routeQuery = new URLSearchParams(window.location.search);
+const publicResultRoute = routeQuery.has("checkout") || routeQuery.has("checkout_error");
+if (!publicCheckoutRoute && !publicResultRoute) {
 const supabase = createClient(config.url, config.publishableKey, {
   auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true },
 });
@@ -795,4 +795,6 @@ try {
 } catch (error) {
   setSignedIn(null);
   showToast(error.message || "Could not restore your session. Please sign in again.");
+}
+
 }

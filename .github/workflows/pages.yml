@@ -44,7 +44,7 @@ jobs:
           BASE_PATH="${PAGES_BASE_PATH%/}"
           BASE_HREF="${BASE_PATH:-}/"
           mkdir -p dist
-          cp index.html app.js startup.js styles.css dist/
+          cp index.html app.js public-checkout.js startup.js styles.css dist/
           mkdir -p dist/assets
           cp assets/auth-payment.jpeg dist/assets/
           sed -i "s|<base href=\"/\" />|<base href=\"$BASE_HREF\" />|" dist/index.html
