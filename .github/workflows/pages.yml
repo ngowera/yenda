@@ -32,7 +32,7 @@ jobs:
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
-          PAGES_BASE_PATH: ${{ vars.PAGES_BASE_PATH || '/yenda' }}
+          PAGES_BASE_PATH: /
         run: |
           set -euo pipefail
           test -n "$SUPABASE_URL"
