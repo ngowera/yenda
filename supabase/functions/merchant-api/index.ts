@@ -1,5 +1,16 @@
 import { admin, apiSecret, json, paypalAccount, paypalToken, projectUrl, sha256, signedInUser, vaultStore } from '../_shared/platform.ts'
 
+async function paypalRequest(base: string, token: string, path: string, method: string, body?: unknown) {
+  const response = await fetch(`${base}${path}`, {
+    method,
+    headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    ...(body ? { body: JSON.stringify(body) } : {}),
+  })
+  const data = await response.json().catch(() => ({}))
+  if (!response.ok) throw new Error(data.message || data.error_description || `PayPal API returned ${response.status}`)
+  return data
+}
+
 async function issueKeyPair(userId: string, appId: string) {
   const publishable = apiSecret('pk_yenda_')
   const secret = apiSecret('sk_yenda_')
