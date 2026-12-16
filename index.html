@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#f7f8fa" />
+    <title>Yenda Pay — Payments</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <section class="auth-gate" id="authGate" aria-labelledby="authTitle" hidden>
+      <form class="auth-card" id="authForm">
+        <div class="auth-brand"><span class="brand-mark"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6 18.2 13.4 5h7.2L13.2 18h6.1L11.5 29H5.4l5.2-8.2H6z" fill="currentColor"/><path d="M19 18.3h7.5l-5.2 9.2h-7.5z" fill="currentColor" opacity=".58"/></svg></span>Yenda Pay</div>
+        <p class="eyebrow">SECURE MERCHANT DASHBOARD</p>
+        <h1 id="authTitle">Sign in to Yenda Pay</h1>
+        <p class="auth-copy">Your payment records are private to your account.</p>
+        <input id="authMode" type="hidden" value="signin" />
+        <label id="authNameField" hidden>Full name<input id="authName" name="name" autocomplete="name" maxlength="100" /></label>
+        <label>Email<input name="email" type="email" required autocomplete="email" maxlength="254" /></label>
+        <label>Password<input name="password" type="password" required autocomplete="current-password" minlength="10" maxlength="128" /></label>
+        <button class="button button-primary auth-submit" id="authSubmit" type="submit">Sign in</button>
+        <p class="auth-message" id="authMessage" role="status" aria-live="polite"></p>
+        <button class="auth-toggle" id="authToggle" type="button">Create an account</button>
+        <p class="auth-footnote">Use a unique password. Test payments are records only; they do not move money.</p>
+      </form>
+    </section>
+
+    <div class="app-shell" hidden>
+      <aside class="sidebar" id="sidebar">
+        <a class="brand" href="#overview" aria-label="Yenda Pay home">
+          <span class="brand-mark"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M6 18.2 13.4 5h7.2L13.2 18h6.1L11.5 29H5.4l5.2-8.2H6z" fill="currentColor"/><path d="M19 18.3h7.5l-5.2 9.2h-7.5z" fill="currentColor" opacity=".58"/></svg></span>
+          <span>Yenda Pay</span>
+        </a>
+        <button class="workspace-switcher" type="button"><span class="workspace-avatar">Y</span><span class="workspace-copy"><strong id="workspaceName">Yenda Pay</strong><small>Payments workspace</small></span><span class="chevrons">⌃<br/>⌄</span></button>
+        <div class="nav-label">WORKSPACE</div>
+        <nav class="main-nav" aria-label="Main navigation">
+          <a class="nav-item active" href="#overview" data-view="overview"><span class="nav-icon">◫</span>Overview</a>
+          <a class="nav-item" href="#payments" data-view="payments"><span class="nav-icon">⇄</span>Payments<span class="nav-count" id="paymentsNavCount">0</span></a>
+          <a class="nav-item" href="#customers" data-view="customers"><span class="nav-icon">♙</span>Customers</a>
+          <a class="nav-item" href="#subscriptions" data-view="subscriptions"><span class="nav-icon">▣</span>Subscriptions</a>
+          <a class="nav-item" href="#invoices" data-view="invoices"><span class="nav-icon">▤</span>Invoices</a>
+        </nav>
+        <div class="nav-label nav-label-spaced">MANAGE</div>
+        <nav class="main-nav" aria-label="Manage navigation">
+          <a class="nav-item" href="#payment-links" data-view="payment-links"><span class="nav-icon">◈</span>Payment links</a>
+          <a class="nav-item" href="#products" data-view="products"><span class="nav-icon">♧</span>Products</a>
+          <a class="nav-item" href="#connectors" data-view="connectors"><span class="nav-icon">⌘</span>Connectors</a>
+          <a class="nav-item" href="#developers" data-view="developers"><span class="nav-icon">&lt;/&gt;</span>Developers</a>
+        </nav>
+        <div class="sidebar-bottom">
+          <div class="upgrade-card"><div class="upgrade-icon">⚙</div><strong>Workspace setup</strong><p>Update your business profile and saved preferences.</p><button id="upgradeBtn">Open settings <span>↗</span></button></div>
+          <a class="nav-item" href="#settings" data-view="settings"><span class="nav-icon">⚙</span>Settings</a>
+          <button class="profile" id="profileButton" type="button" aria-label="Sign out"><span class="profile-avatar" id="profileInitials">FP</span><span class="profile-copy"><strong id="profileName">Account</strong><small id="profileEmail"></small></span><span class="more">↪</span></button>
+        </div>
+      </aside>
+
+      <main class="main-content" id="overview">
+        <header class="topbar"><button class="mobile-menu" id="menuBtn" aria-label="Open menu">☰</button><div class="breadcrumbs"><span id="workspaceCrumb">Yenda Pay</span><b>/</b><strong>Overview</strong></div><div class="top-actions"><span class="mode-switch-note" id="modeSwitchNote" aria-hidden="true">Live payments · real charges</span><div class="mode-switch" id="environmentSwitch" role="group" aria-label="Payment environment"><button type="button" class="mode-switch-option selected" data-environment="sandbox" aria-pressed="true">Sandbox</button><button type="button" class="mode-switch-option" data-environment="live" aria-pressed="false" title="Connect and validate a Live payment provider before enabling real charges">Live</button></div></div></header>
+        <div class="page-wrap">
+          <section class="welcome-row" id="welcomeRow"><div><p class="eyebrow" id="todayLabel">PAYMENTS DASHBOARD</p><h1>Welcome, <span id="greetingName">there</span></h1><p class="subtitle">Provider-confirmed payments, stored securely in Supabase.</p></div><div class="welcome-actions"><button class="button button-secondary" id="exportBtn"><span>⇩</span> Export</button><button class="button button-primary" id="createPaymentBtn"><span>＋</span> Create payment</button></div></section>
+
+          <section class="metrics-grid" id="metricsGrid" aria-label="Payment summary">
+            <article class="metric-card"><div class="metric-top"><span class="metric-label">Successful USD volume</span><span class="metric-icon blue">↗</span></div><div class="metric-value" id="volumeValue">$0.00</div><div class="metric-foot"><span>Up to 500 loaded records</span></div></article>
+            <article class="metric-card"><div class="metric-top"><span class="metric-label">Successful payments</span><span class="metric-icon green">✓</span></div><div class="metric-value" id="successValue">0</div><div class="metric-foot"><span>All loaded records</span></div></article>
+            <article class="metric-card"><div class="metric-top"><span class="metric-label">Average USD amount</span><span class="metric-icon violet">⌁</span></div><div class="metric-value" id="aovValue">$0.00</div><div class="metric-foot"><span>Successful USD payments</span></div></article>
+            <article class="metric-card"><div class="metric-top"><span class="metric-label">Success rate</span><span class="metric-icon amber">◎</span></div><div class="metric-value" id="rateValue">0.0<span class="metric-unit">%</span></div><div class="metric-foot"><span>Based on loaded records</span></div></article>
+          </section>
+
+          <section class="chart-card" id="chartCard"><div class="section-heading"><div><h2>Payment activity</h2><p>Payments or USD volume from up to 500 recent records</p></div><div class="chart-controls"><div class="segmented" role="group" aria-label="Chart view"><button class="selected" data-chart="volume">USD volume</button><button data-chart="count">Payments</button></div><select id="rangeSelect" aria-label="Date range"><option>Last 30 days</option><option>Last 7 days</option><option>Last 90 days</option></select></div></div><div class="chart-legend"><span><i></i> This period</span></div><div class="chart-area"><div class="y-labels" id="chartYLabels"><span>0</span><span>0</span><span>0</span><span>0</span><span>0</span><span>0</span></div><div class="plot" id="plot"><div class="grid-lines"><i></i><i></i><i></i><i></i><i></i><i></i></div><svg class="chart-svg" viewBox="0 0 900 220" preserveAspectRatio="none" aria-label="Payment activity chart"><defs><linearGradient id="fillBlue" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="#5564ed" stop-opacity=".17"/><stop offset="100%" stop-color="#5564ed" stop-opacity="0"/></linearGradient></defs><path class="area-path" id="chartArea" d=""/><path class="line-path current" id="chartLine" d=""/><circle class="chart-dot" id="chartDot" cx="0" cy="0" r="5"/></svg><div class="x-labels" id="chartXLabels"></div></div></div></section>
+
+          <section class="payments-card" id="payments"><div class="section-heading table-heading"><div><h2>Recent payments</h2><p>Only provider-confirmed records belonging to your account are shown</p></div><button class="button button-primary" id="createPaymentPageBtn">＋ Create payment</button></div><div class="table-toolbar"><div class="table-tabs" role="tablist"><button class="tab active" data-filter="all">All payments <span>0</span></button><button class="tab" data-filter="succeeded">Succeeded</button><button class="tab" data-filter="processing">Processing</button><button class="tab" data-filter="failed">Failed</button></div><div class="table-tools"><label class="search-box"><span>⌕</span><input id="searchInput" type="search" placeholder="Search payments" /></label><select class="filter-button" id="methodFilter" aria-label="Filter by payment method"><option value="all">All methods</option><option value="Visa ···· 4242">Visa</option><option value="Mastercard ···· 8210">Mastercard</option><option value="Apple Pay">Apple Pay</option><option value="Link">Link</option><option value="PayPal">PayPal</option><option value="PayChangu">PayChangu</option></select></div></div><div class="table-scroll"><table><thead><tr><th>PAYMENT</th><th>CUSTOMER</th><th>DATE</th><th>METHOD</th><th>STATUS</th><th class="amount-col">AMOUNT</th></tr></thead><tbody id="paymentRows"></tbody></table></div><div class="table-footer"><span id="resultCount">Showing 0 payments</span><span class="record-limit">Showing up to 500 recent records</span></div></section>
+          <section id="extraView" class="workspace-view" hidden></section>
+          <footer class="app-footer"><span>© Yenda Pay</span><span class="footer-status"><span>Docs not configured</span><span>Support not configured</span><span>System status unavailable</span></span></footer>
+        </div>
+      </main>
+    </div>
+
+    <div class="modal-backdrop" id="modalBackdrop" hidden><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><div class="modal-header"><div><p class="eyebrow">HOSTED CHECKOUT</p><h2 id="modalTitle">Create a checkout</h2></div><button class="close-button" id="closeModal" aria-label="Close">×</button></div><p class="modal-intro">Creates a hosted checkout link using a connected provider in the currently selected mode.</p><form id="paymentForm"><label>Payment description<input name="label" maxlength="120" required placeholder="e.g. Website design" /></label><div class="form-row"><label>Amount<input name="amount" type="number" min="0.01" max="1000000" step="0.01" required placeholder="0.00" /></label><label>Currency<select name="currency"><option value="USD">USD — US Dollar</option><option value="MWK">MWK — Malawi Kwacha</option><option value="EUR">EUR — Euro</option><option value="GBP">GBP — British Pound</option></select></label></div><div class="test-notice"><span>ⓘ</span><p>Sandbox payments do not move real money. Live payments charge real customers through your connected Live provider.</p></div><div class="modal-actions"><button type="button" class="button button-secondary" id="cancelModal">Cancel</button><button type="submit" class="button button-primary">Continue to checkout <span>→</span></button></div></form></section></div>
+    <div class="toast" id="toast" role="status"></div>
+    <script src="/env.js"></script>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

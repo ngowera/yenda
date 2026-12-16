@@ -1,0 +1,16 @@
+alter table public.provider_accounts alter column client_id drop not null;
+alter table public.provider_accounts drop constraint if exists provider_accounts_provider_check;
+alter table public.provider_accounts add constraint provider_accounts_provider_check check (provider in ('paypal','paychangu'));
+alter table public.provider_accounts add column if not exists webhook_secret_vault_id uuid;
+alter table public.checkout_sessions drop constraint if exists checkout_sessions_provider_check;
+alter table public.checkout_sessions add constraint checkout_sessions_provider_check check (provider in ('paypal','paychangu'));
+alter table public.checkout_sessions drop constraint if exists checkout_sessions_currency_check;
+alter table public.checkout_sessions add constraint checkout_sessions_currency_check check (currency in ('USD','EUR','GBP','MWK'));
+alter table public.payment_links drop constraint if exists payment_links_currency_check;
+alter table public.payment_links add constraint payment_links_currency_check check (currency in ('USD','EUR','GBP','MWK'));
+alter table public.products drop constraint if exists products_currency_check;
+alter table public.products add constraint products_currency_check check (currency in ('USD','EUR','GBP','MWK'));
+alter table public.invoices drop constraint if exists invoices_currency_check;
+alter table public.invoices add constraint invoices_currency_check check (currency in ('USD','EUR','GBP','MWK'));
+alter table public.subscriptions drop constraint if exists subscriptions_currency_check;
+alter table public.subscriptions add constraint subscriptions_currency_check check (currency in ('USD','EUR','GBP','MWK'));

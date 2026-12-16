@@ -1,0 +1,7 @@
+RewriteEngine On
+
+# Serve the single-page app for merchant pages and payment paths such as
+# /merchant-name and /merchant-name/ab12cd34ef56gh.
+RewriteCond %{REQUEST_FILENAME} !-f
+RewriteCond %{REQUEST_FILENAME} !-d
+RewriteRule ^[a-z0-9][a-z0-9-]{2,29}(/[a-z0-9]{8,32})?/?$ index.html [L]

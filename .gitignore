@@ -1,0 +1,14 @@
+.env
+.env.*
+!.env.example
+node_modules/
+npm-debug.log*
+/dist/
+
+# Local credentials and Codex workspace state
+.aws/
+.codex/
+.agents/
+
+# Separate upstream source checkouts; retain their licenses locally
+/hyperswitch-*-main/
