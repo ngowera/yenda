@@ -5,6 +5,11 @@ function html(title: string, message: string) {
   return new Response(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${safeTitle} · Yenda Pay</title><style>*{box-sizing:border-box}body{font:15px/1.5 system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif;background:radial-gradient(circle at 50% 0,#e8efff 0,transparent 35%),#f5f7fb;color:#182335;display:grid;place-items:center;min-height:100vh;margin:0;padding:24px}.card{background:#fff;border:1px solid #e3e8ef;border-radius:18px;padding:28px;max-width:470px;width:100%;box-shadow:0 20px 60px #14233a12}.brand{display:flex;align-items:center;gap:10px;margin-bottom:25px;color:#182335;font-weight:800}.brand-mark{display:grid;place-items:center;width:35px;height:35px;border-radius:10px;background:#5363e9;color:#fff;font-size:18px}.brand-copy{display:grid;line-height:1.15}.brand-copy small{margin-top:4px;color:#778197;font-size:9px;letter-spacing:1.1px}.secure{margin-left:auto;color:#16865f;font-size:11px;font-weight:700}.secure::before{content:"✓";display:inline-grid;place-items:center;width:18px;height:18px;margin-right:5px;border-radius:50%;background:#eaf7f0}h1{font-size:23px;line-height:1.25;margin:0 0 9px;color:#182335}p{color:#64748b;line-height:1.6;margin:8px 0 18px}a,button{display:inline-block;border:0;border-radius:9px;background:#102b49;color:white;padding:13px 18px;font:700 14px system-ui,sans-serif;text-decoration:none;cursor:pointer}button{width:100%;margin-top:7px}button:hover,a:hover{background:#1b4268}section{display:grid;gap:10px;margin-top:18px}.merchant-link{display:flex;align-items:center;justify-content:space-between;gap:12px;color:#182335;background:#f8fafc;border:1px solid #e3e8ef}.merchant-link:hover{background:#eff3ff}.merchant-link span{display:grid;gap:5px}.merchant-link small{color:#64748b;font-weight:400}label{display:grid;gap:7px;margin:16px 0;color:#36445a;font-size:12px;font-weight:650}input,select{height:44px;width:100%;border:1px solid #cbd5e1;border-radius:8px;padding:0 11px;background:#fff;color:#182335;font:inherit}input:focus,select:focus{outline:3px solid #5363e933;border-color:#5363e9}.price{font-size:28px;font-weight:800;color:#11243a;letter-spacing:-.4px;margin:9px 0 4px}.hint{font-size:11px;margin:15px 0 0}.mode{display:inline-block;padding:4px 8px;background:#eef2ff;border-radius:20px;color:#4352d6;font-size:10px;font-weight:750}.divider{height:1px;background:#edf0f5;margin:20px 0}.pay-intro{margin-bottom:15px}@media(max-width:520px){body{padding:14px}.card{padding:23px 19px;border-radius:15px}}</style><main class="card"><header class="brand"><span class="brand-mark">Y</span><span class="brand-copy">Yenda Pay<small>SECURE CHECKOUT</small></span><span class="secure">Encrypted</span></header>${message}</main></html>`, { headers:{'Content-Type':'text/html; charset=utf-8','Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','Content-Security-Policy':"default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'"} })
 }
 
+function malipoChannelKind(value: string) {
+  const channel = value.toLowerCase()
+  return channel.includes('airtel') ? 'Airtel Money' : channel.includes('mpamba') ? 'TNM Mpamba' : channel.includes('national bank') || channel.includes('mo626') ? 'Bank transfer' : ''
+}
+
 async function paypalRequest(base: string, token: string, path: string, method: string, body?: unknown, extraHeaders: Record<string,string> = {}) {
   const response = await fetch(`${base}${path}`, { method, headers:{Authorization:`Bearer ${token}`, 'Content-Type':'application/json', ...extraHeaders}, ...(body ? {body:JSON.stringify(body)} : {}) })
   const data = await response.json().catch(()=>({}))
@@ -70,6 +75,50 @@ async function verifyPaychanguTransaction(session: any) {
   await admin.from('checkout_sessions').update({status:'completed',updated_at:new Date().toISOString()}).eq('id',session.id)
   await emitMerchantEvent(session.user_id,'payment.succeeded',{payment_id:existing?.payment_id || null,transaction_ref:session.provider_order_id,amount:transaction.amount,currency:session.currency,provider:'paychangu',environment:session.environment})
   return transaction
+}
+
+async function malipoRequest(account: any, path: string, init: RequestInit = {}) {
+  const response = await fetch(`https://app.malipo.mw/api/v1${path}`, {
+    ...init,
+    headers: {'x-app-id':String(account.client_id),'x-api-key':account.credential,Accept:'application/json','Content-Type':'application/json',...(init.headers || {})},
+  })
+  const data = await response.json().catch(()=>({}))
+  if (!response.ok) throw new Error(String(data.message || `Malipo returned HTTP ${response.status}.`))
+  return data
+}
+
+async function malipoBanks(account: any) {
+  const result = await malipoRequest(account,'/banklist',{method:'GET'})
+  const rows = Array.isArray(result) ? result : result.data
+  if (!Array.isArray(rows)) throw new Error('Malipo did not return a payment channel list.')
+  return rows
+}
+
+async function verifyMalipoTransaction(session: any) {
+  const metadata = session.provider_metadata || {}
+  const account = await providerAccount(session.user_id,'malipo',session.environment)
+  const result = await malipoRequest(account,`/payment/enquire/${encodeURIComponent(session.provider_order_id)}`,{method:'GET'})
+  const transaction = result.data || {}
+  const status = String(transaction.status || '').toLowerCase()
+  if (status === 'failed' || status === 'cancelled' || status === 'rejected') {
+    await admin.from('checkout_sessions').update({status:'failed',updated_at:new Date().toISOString()}).eq('id',session.id)
+    return {status:'failed'}
+  }
+  if (status !== 'completed') return {status:'pending'}
+  const amount = Number(transaction.amount)
+  if (String(transaction.merchant_trx_id || '') !== session.provider_order_id || transaction.currency !== session.currency || amount !== Number(session.amount) || transaction.payment_provider && malipoChannelKind(String(transaction.payment_provider)) !== session.payment_method) throw new Error('Malipo payment details did not match the checkout amount, currency, method, and reference.')
+  if (session.status === 'completed') return {status:'complete'}
+  const method = String(metadata.payment_method || transaction.payment_provider || 'Mobile money')
+  const {data:existing,error:lookupError} = await admin.from('payments').select('payment_id').eq('provider','malipo').eq('provider_capture_id',String(transaction.transId || session.provider_order_id)).maybeSingle()
+  if (lookupError) throw lookupError
+  if (!existing) {
+    const {error} = await admin.from('payments').insert({user_id:session.user_id,customer_name:session.customer_name || 'Customer',customer_email:session.customer_email || 'unknown@example.com',amount,currency:session.currency,payment_method:method,status:'succeeded',is_test:session.environment==='test',environment:session.environment,provider:'malipo',provider_order_id:session.provider_order_id,provider_capture_id:String(transaction.transId || session.provider_order_id)})
+    if (error && !String(error.message).includes('duplicate key')) throw error
+  }
+  const {error:updateError} = await admin.from('checkout_sessions').update({status:'completed',updated_at:new Date().toISOString()}).eq('id',session.id)
+  if (updateError) throw updateError
+  await emitMerchantEvent(session.user_id,'payment.succeeded',{transaction_ref:session.provider_order_id,amount,currency:session.currency,provider:'malipo',payment_method:method,environment:session.environment})
+  return {status:'complete'}
 }
 
 async function savePaypalSubscription(session: any, subscription: any) {
@@ -250,7 +299,7 @@ Deno.serve(async (req) => {
     if (linkError || !link || link.status !== 'active' || link.user_id !== profile.user_id) return json({error:'This payment link is unavailable.'},404,{'Cache-Control':'no-store'})
     const {data:accounts,error:accountsError} = await admin.from('provider_accounts').select('provider').eq('user_id',link.user_id).eq('environment',link.environment)
     if (accountsError) return json({error:'Could not load the available payment methods. Please try again.'},500,{'Cache-Control':'no-store'})
-    const providers = [...new Set((accounts||[]).map((account:any)=>account.provider))].filter((provider)=>provider==='paypal'&&['USD','EUR','GBP'].includes(link.currency)||provider==='paychangu'&&['USD','MWK'].includes(link.currency))
+    const providers = [...new Set((accounts||[]).map((account:any)=>account.provider))].filter((provider)=>provider==='paypal'&&['USD','EUR','GBP'].includes(link.currency)||provider==='paychangu'&&['USD','MWK'].includes(link.currency)||provider==='malipo'&&link.currency==='MWK')
     if (!providers.length) return json({error:`The seller has not connected a provider that accepts ${link.currency} in ${link.environment==='test'?'Sandbox':'Live'} mode yet. Please contact the seller.`},409,{'Cache-Control':'no-store'})
     if (link.billing_interval && !providers.includes('paypal')) return json({error:'The seller has not connected PayPal for this subscription.'},409,{'Cache-Control':'no-store'})
     return json({merchant:{username:profile.username,business_name:profile.business_name},link,providers:link.billing_interval?['paypal']:providers},200,{'Cache-Control':'no-store'})
@@ -292,6 +341,18 @@ Deno.serve(async (req) => {
     try { return await receivePaychanguWebhook(req) }
     catch (error) { console.error('paychangu webhook:',error); return json({error:'Webhook processing failed'},500) }
   }
+  if (req.method === 'POST' && url.searchParams.get('action') === 'malipo-webhook') {
+    try {
+      const payload = await req.json().catch(()=>({}))
+      const reference = String(payload.merchantTrxId || payload.merchant_trx_id || payload.data?.merchant_trx_id || '')
+      if (!reference) return json({error:'Missing merchant transaction reference'},400)
+      const {data:session,error} = await admin.from('checkout_sessions').select('*').eq('provider','malipo').eq('provider_order_id',reference).maybeSingle()
+      if (error) throw error
+      if (!session) return json({received:true})
+      const result = await verifyMalipoTransaction(session)
+      return json({received:true,status:result.status})
+    } catch (error) { console.error('malipo webhook:',error); return json({error:'Payment could not be verified'},500) }
+  }
   if (req.method === 'POST' && url.searchParams.get('action') === 'create-order') {
     const formRequest = !(req.headers.get('content-type') || '').includes('application/json')
     let checkoutReturn = `${publicSite}/`
@@ -315,12 +376,14 @@ Deno.serve(async (req) => {
       if (!link || link.status !== 'active') return checkoutFailure('This payment link is unavailable.',404)
       const amount = link.amount_mode === 'customer' ? Number(input.amount) : Number(link.amount)
       if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000 || Math.abs(amount * 100 - Math.round(amount * 100)) >= 1e-7) return checkoutFailure('Enter an amount greater than zero, up to two decimal places, and no more than 1,000,000.')
-      const provider = link.billing_interval ? 'paypal' : input.provider === 'paypal' ? 'paypal' : 'paychangu'
+      const provider = link.billing_interval ? 'paypal' : String(input.provider || '')
       const email = String(input.email || '').trim().toLowerCase().slice(0,254)
       const name = String(input.name || '').trim().slice(0,120)
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || !name) return json({error:'Enter your name and a valid email.'},400)
       if(provider==='paypal' && !['USD','EUR','GBP'].includes(link.currency)) return checkoutFailure('PayPal does not accept this currency. Choose another payment method or contact the seller.')
       if(provider==='paychangu' && (!Number.isInteger(amount) || !['MWK','USD'].includes(link.currency))) return checkoutFailure('PayChangu accepts whole-number MWK or USD amounts. Choose a whole amount, or contact the seller.')
+      if(provider==='malipo' && (link.currency !== 'MWK' || !Number.isInteger(amount))) return checkoutFailure('Malipo mobile money and bank checkout currently requires a whole-number MWK amount.')
+      if(!['paypal','paychangu','malipo'].includes(provider)) return checkoutFailure('Choose one of the available payment providers.')
       const {data:session,error:sessionError} = await admin.from('checkout_sessions').insert({user_id:link.user_id,payment_link_id:link.id,provider,environment:link.environment,amount,currency:link.currency,customer_name:name,customer_email:email}).select('id').single()
       if (sessionError) throw sessionError
       const providerWebhook = `${apiSite}/functions/v1/checkout`
@@ -344,6 +407,24 @@ Deno.serve(async (req) => {
         if (updateError) throw updateError
         return Response.redirect(approval,303)
       }
+      if(provider==='malipo') {
+        const account = await providerAccount(link.user_id,'malipo',link.environment)
+        const banks = await malipoBanks(account)
+        const bank = banks.find((row:any)=>Number(row.id)===Number(input.bank_id))
+        const bankName = String(bank?.name || '')
+        const paymentMethod = malipoChannelKind(bankName)
+        if(!bank || !paymentMethod) throw new Error('Choose an active Airtel Money, TNM Mpamba, or National Bank channel.')
+        const phone = String(input.phone || '').replace(/[\s()+-]/g,'')
+        if(!/^265[0-9]{9}$/.test(phone)) throw new Error('Enter a Malawi phone number in +265XXXXXXXXX format.')
+        const reference = session.id.replaceAll('-','').toUpperCase()
+        const {error:updateError} = await admin.from('checkout_sessions').update({provider_order_id:reference,payment_method:paymentMethod,provider_metadata:{payment_method:paymentMethod,provider_channel:bankName,bank_id:Number(bank.id),transaction_id:null,phone}}).eq('id',session.id)
+        if(updateError) throw updateError
+        const response = await malipoRequest(account,'/paymentrequest',{method:'POST',body:JSON.stringify({merchantTrxId:reference,customerPhone:phone,bankId:Number(bank.id),amount})})
+        const transactionId = response.data?.transaction_id
+        if(!response.data || String(response.data.merchant_trx_id || '')!==reference || !transactionId) throw new Error('Malipo did not confirm that the payment request was accepted.')
+        await admin.from('checkout_sessions').update({provider_metadata:{payment_method:paymentMethod,provider_channel:bankName,bank_id:Number(bank.id),transaction_id:String(transactionId),phone}}).eq('id',session.id)
+        return html('Approve on your phone',`<h1>Approve the payment request</h1><p>Check your ${paymentMethod} phone and approve MWK ${amount.toLocaleString('en-US')} to complete this payment.</p><p>After approving, check the verified status below. Do not approve more than once.</p><a href="${providerWebhook}?action=malipo-return&amp;session_id=${encodeURIComponent(session.id)}">Check payment status</a>`)
+      }
       const account = await providerAccount(link.user_id,'paychangu',link.environment)
       const txRef = session.id
       await admin.from('checkout_sessions').update({provider_order_id:txRef}).eq('id',session.id)
@@ -360,6 +441,17 @@ Deno.serve(async (req) => {
   }
   if (req.method === 'GET') {
     const action = url.searchParams.get('action')
+    if(action==='malipo-return') {
+      const sessionId = String(url.searchParams.get('session_id') || '')
+      const {data:session,error} = await admin.from('checkout_sessions').select('*').eq('id',sessionId).eq('provider','malipo').maybeSingle()
+      if(error || !session) return html('Payment not found','<h1>Payment not found</h1><p>This payment could not be matched. Please contact the seller before trying again.</p>')
+      try {
+        const result = await verifyMalipoTransaction(session)
+        if(result.status==='complete') return html('Payment complete','<h1>Payment complete</h1><p>Malipo confirmed your payment. You can close this page.</p>')
+        if(result.status==='failed') return html('Payment failed','<h1>Payment failed</h1><p>The provider reported that this payment failed. Return to the payment page to try again.</p>')
+        return html('Payment pending','<h1>Payment pending</h1><p>Malipo has not confirmed payment yet. Approve the request on your phone, then check again.</p><a href="?action=malipo-return&amp;session_id=${encodeURIComponent(session.id)}">Check again</a>')
+      } catch(error) { return html('Payment pending verification',`<h1>Payment pending verification</h1><p>${String(error instanceof Error?error.message:'Please contact the seller.').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]!))}</p><a href="?action=malipo-return&amp;session_id=${encodeURIComponent(session.id)}">Check again</a>`) }
+    }
     if(action==='paychangu-callback' || action==='paychangu-return') {
       const txRef = url.searchParams.get('tx_ref') || ''
       const {data:session,error} = await admin.from('checkout_sessions').select('*').eq('provider','paychangu').eq('provider_order_id',txRef).maybeSingle()
@@ -410,16 +502,26 @@ Deno.serve(async (req) => {
       if(!profile || profile.user_id !== link.user_id) return html('Link unavailable','<h1>Payment link unavailable</h1><p>This link does not belong to this merchant page.</p>')
     }
     const {data:accounts} = await admin.from('provider_accounts').select('provider').eq('user_id',link.user_id).eq('environment',link.environment)
-    const connected = [...new Set((accounts || []).map((account:any)=>account.provider))].filter((provider)=>provider==='paypal'&&['USD','EUR','GBP'].includes(link.currency)||provider==='paychangu'&&['USD','MWK'].includes(link.currency))
+    const connected = [...new Set((accounts || []).map((account:any)=>account.provider))].filter((provider)=>provider==='paypal'&&['USD','EUR','GBP'].includes(link.currency)||provider==='paychangu'&&['USD','MWK'].includes(link.currency)||provider==='malipo'&&link.currency==='MWK')
     const fixedPrice = link.amount_mode !== 'customer'
     if(!connected.length) return html('Payments not set up',`<h1>${link.label}</h1>${fixedPrice ? `<p class="price">${new Intl.NumberFormat('en-US',{style:'currency',currency:link.currency}).format(Number(link.amount))}</p>` : ''}<p>The seller has not connected a compatible ${link.currency} provider in ${link.environment==='test'?'Sandbox':'Live'} mode yet. Please contact the seller.</p>`)
     if(link.billing_interval && !connected.includes('paypal')) return html('Subscriptions not set up',`<h1>${link.label}</h1><p>The seller's PayPal account is not connected for this subscription.</p>`)
-    const providers = link.billing_interval ? '<option value="paypal">PayPal subscription</option>' : connected.map((provider)=>`<option value="${provider}" ${provider==='paychangu'?'selected':''}>${provider==='paychangu'?'PayChangu':'PayPal'}</option>`).join('')
+    const providers = link.billing_interval ? '<option value="paypal">PayPal subscription</option>' : connected.map((provider)=>`<option value="${provider}" ${provider==='malipo'?'selected':''}>${provider==='malipo'?'Mobile money / bank (Malipo)':provider==='paychangu'?'PayChangu':'PayPal'}</option>`).join('')
+    let malipoFields = ''
+    if(connected.includes('malipo')) {
+      try {
+        const account = await providerAccount(link.user_id,'malipo',link.environment)
+        const banks = await malipoBanks(account)
+        const allowed = banks.map((bank:any)=>({id:Number(bank.id),name:String(bank.name||'')})).filter((bank:any)=>/airtel/i.test(bank.name)||/mpamba/i.test(bank.name)||/national bank|mo626/i.test(bank.name))
+        const methodName = (name:string)=>/airtel/i.test(name)?'Airtel Money':/mpamba/i.test(name)?'TNM Mpamba':'Bank transfer'
+        if(allowed.length) malipoFields = `<label>Mobile money or bank<select name="bank_id">${allowed.map((bank:any)=>`<option value="${bank.id}">${methodName(bank.name)}</option>`).join('')}</select></label><label>Malawi phone number<input name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="+265 991 234 567" pattern="[+0-9() -]{9,20}"></label>`
+      } catch (error) { console.error('Malipo channels unavailable',error) }
+    }
     const {error:clickError} = await admin.from('payment_links').update({clicks:(link.clicks || 0)+1}).eq('id',link.id)
     if (clickError) console.error('link click not recorded',clickError)
     const priceText = fixedPrice ? `${new Intl.NumberFormat('en-US',{style:'currency',currency:link.currency}).format(Number(link.amount))}${link.billing_interval ? ` / ${link.billing_interval==='monthly'?'month':'year'}` : ''}` : `Enter the amount you want to pay in ${link.currency}`
     const amountField = fixedPrice ? '' : `<label>Amount (${link.currency})<input name="amount" type="number" inputmode="decimal" min="0.01" max="1000000" step="0.01" required placeholder="Enter amount"></label>`
-    return html('Secure checkout',`<h1>${link.billing_interval ? 'Subscribe to ' : 'Pay '}${link.label.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]!))}</h1><p class="price">${priceText}</p><p>Secure checkout · ${link.environment==='test'?'Sandbox':'Live'} mode</p><form method="post" action="${new URL(req.url).origin}/functions/v1/checkout?action=create-order"><input type="hidden" name="slug" value="${encodeURIComponent(slug)}"><label>Payment provider<select name="provider">${providers}</select></label>${amountField}<label>Your name<input name="name" autocomplete="name" required maxlength="120"></label><label>Email for your receipt<input name="email" type="email" autocomplete="email" required maxlength="254"></label><button type="submit">${link.billing_interval ? 'Continue to subscribe' : 'Continue to provider'}</button></form><p class="hint">Your payment details are entered on the provider's checkout. Yenda Pay does not handle card numbers.</p>`)
+    return html('Secure checkout',`<h1>${link.billing_interval ? 'Subscribe to ' : 'Pay '}${link.label.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]!))}</h1><p class="price">${priceText}</p><p>Secure checkout · ${link.environment==='test'?'Sandbox':'Live'} mode</p><form method="post" action="${new URL(req.url).origin}/functions/v1/checkout?action=create-order"><input type="hidden" name="slug" value="${encodeURIComponent(slug)}"><label>Payment provider<select name="provider">${providers}</select></label>${malipoFields}${amountField}<label>Your name<input name="name" autocomplete="name" required maxlength="120"></label><label>Email for your receipt<input name="email" type="email" autocomplete="email" required maxlength="254"></label><button type="submit">${link.billing_interval ? 'Continue to subscribe' : 'Continue to provider'}</button></form><p class="hint">${connected.includes('malipo')?'For mobile money and bank payments, Yenda Pay sends a payment prompt to your phone and verifies completion with the provider.':'Your payment details are entered on the provider\'s checkout. Yenda Pay does not handle card numbers.'}</p>`)
   }
   return json({error:'Not found'},404)
 })
