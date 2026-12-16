@@ -5,10 +5,12 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta name="theme-color" content="#f7f8fa" />
     <title>Yenda Pay — Payments</title>
+    <base href="/" />
+    <script src="env.js"></script>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Manrope:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <section class="auth-gate" id="authGate" aria-labelledby="authTitle" hidden>
@@ -80,7 +82,6 @@
 
     <div class="modal-backdrop" id="modalBackdrop" hidden><section class="modal" role="dialog" aria-modal="true" aria-labelledby="modalTitle"><div class="modal-header"><div><p class="eyebrow">HOSTED CHECKOUT</p><h2 id="modalTitle">Create a checkout</h2></div><button class="close-button" id="closeModal" aria-label="Close">×</button></div><p class="modal-intro">Creates a hosted checkout link using a connected provider in the currently selected mode.</p><form id="paymentForm"><label>Payment description<input name="label" maxlength="120" required placeholder="e.g. Website design" /></label><div class="form-row"><label>Amount<input name="amount" type="number" min="0.01" max="1000000" step="0.01" required placeholder="0.00" /></label><label>Currency<select name="currency"><option value="USD">USD — US Dollar</option><option value="MWK">MWK — Malawi Kwacha</option><option value="EUR">EUR — Euro</option><option value="GBP">GBP — British Pound</option></select></label></div><div class="test-notice"><span>ⓘ</span><p>Sandbox payments do not move real money. Live payments charge real customers through your connected Live provider.</p></div><div class="modal-actions"><button type="button" class="button button-secondary" id="cancelModal">Cancel</button><button type="submit" class="button button-primary">Continue to checkout <span>→</span></button></div></form></section></div>
     <div class="toast" id="toast" role="status"></div>
-    <script src="/env.js"></script>
-    <script type="module" src="/app.js"></script>
+    <script type="module" src="app.js"></script>
   </body>
 </html>

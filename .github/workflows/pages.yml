@@ -31,15 +31,23 @@ jobs:
         env:
           SUPABASE_URL: ${{ vars.SUPABASE_URL }}
           SUPABASE_PUBLISHABLE_KEY: ${{ secrets.SUPABASE_PUBLISHABLE_KEY }}
+          PAGES_BASE_PATH: ${{ vars.PAGES_BASE_PATH || '/yenda' }}
         run: |
           set -euo pipefail
           test -n "$SUPABASE_URL"
           test -n "$SUPABASE_PUBLISHABLE_KEY"
+          if [[ "$PAGES_BASE_PATH" != "/" && ! "$PAGES_BASE_PATH" =~ ^/[a-zA-Z0-9._-]+$ ]]; then
+            echo "PAGES_BASE_PATH must be / or a single URL path segment such as /yenda."
+            exit 1
+          fi
+          BASE_PATH="${PAGES_BASE_PATH%/}"
+          BASE_HREF="${BASE_PATH:-}/"
           mkdir -p dist
           cp index.html app.js styles.css dist/
-          cp index.html dist/404.html
+          sed -i "s|<base href=\"/\" />|<base href=\"$BASE_HREF\" />|" dist/index.html
+          cp dist/index.html dist/404.html
           printf '%s\n' 'yendapay.afrisoft.space' > dist/CNAME
-          node --input-type=module -e 'import { writeFileSync } from "node:fs"; const config = { url: process.env.SUPABASE_URL, publishableKey: process.env.SUPABASE_PUBLISHABLE_KEY }; writeFileSync("dist/env.js", `window.__FLOWPAY_SUPABASE__ = Object.freeze(${JSON.stringify(config)});\n`);'
+          node --input-type=module -e 'import { writeFileSync } from "node:fs"; const config = { url: process.env.SUPABASE_URL, publishableKey: process.env.SUPABASE_PUBLISHABLE_KEY, basePath: process.env.PAGES_BASE_PATH === "/" ? "" : process.env.PAGES_BASE_PATH }; writeFileSync("dist/env.js", `window.__FLOWPAY_SUPABASE__ = Object.freeze(${JSON.stringify(config)});\n`);'
 
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3

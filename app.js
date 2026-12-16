@@ -1,7 +1,12 @@
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.120.1";
 
 const config = window.__FLOWPAY_SUPABASE__;
-const publicRouteParts = window.location.pathname.split("/").filter(Boolean);
+const basePath = config.basePath || "";
+const pathname = window.location.pathname;
+const appPath = basePath && (pathname === basePath || pathname.startsWith(`${basePath}/`))
+  ? pathname.slice(basePath.length) || "/"
+  : pathname;
+const publicRouteParts = appPath.split("/").filter(Boolean);
 if (publicRouteParts.length === 1 || publicRouteParts.length === 2) {
   const target = new URL(`${config.url}/functions/v1/checkout`);
   target.searchParams.set("username", publicRouteParts[0]);
