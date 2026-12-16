@@ -1,4 +1,4 @@
-import { admin, apiSecret, json, paypalAccount, paypalToken, sha256, signedInUser, vaultStore } from '../_shared/platform.ts'
+import { admin, apiSecret, json, paypalAccount, paypalToken, projectUrl, sha256, signedInUser, vaultStore } from '../_shared/platform.ts'
 
 async function issueKeyPair(userId: string, appId: string) {
   const publishable = apiSecret('pk_yenda_')
