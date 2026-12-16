@@ -294,8 +294,8 @@ Content-Type: application/json
 
 Use the returned checkout_url in your app. Keep sk_yenda_… on your server only.</pre></section></div>`;
   } else if (activeView === "subscriptions") {
-    const rows = workspaceData.subscriptions.map((s) => `<tr><td><strong>${escapeHtml(s.customer_name)}</strong><span class="cell-sub">${escapeHtml(s.customer_email)}</span></td><td>${escapeHtml(s.product_name)}</td><td>${money(Number(s.amount), s.currency)} / ${escapeHtml(s.billing_interval)}</td><td><span class="status ${s.status === "active" ? "succeeded" : s.status === "past_due" ? "processing" : "failed"}">${escapeHtml(s.status.replace("_", " "))}</span></td><td>${new Date(`${s.next_invoice_at}T00:00:00`).toLocaleDateString()}</td></tr>`).join("");
-    content = table(["CUSTOMER", "PLAN", "BILLING", "STATUS", "NEXT INVOICE"], rows);
+    const rows = workspaceData.subscriptions.map((s) => `<tr><td><strong>${escapeHtml(s.customer_name)}</strong><span class="cell-sub">${escapeHtml(s.customer_email)}</span></td><td>${escapeHtml(s.product_name)}</td><td>${money(Number(s.amount), s.currency)} / ${escapeHtml(s.billing_interval)}</td><td><span class="status ${s.status === "active" ? "succeeded" : s.status === "past_due" ? "processing" : "failed"}">${escapeHtml(s.status.replace("_", " "))}</span></td><td>${s.next_invoice_at ? new Date(`${s.next_invoice_at}T00:00:00`).toLocaleDateString() : "—"}</td><td>${s.provider === "paypal" && s.provider_subscription_id && s.status !== "canceled" ? `<button class="small-action danger-action" data-action="cancel-subscription" data-id="${escapeHtml(s.id)}">Cancel</button>` : "—"}</td></tr>`).join("");
+    content = table(["CUSTOMER", "PLAN", "BILLING", "STATUS", "NEXT INVOICE", "ACTION"], rows);
   } else if (activeView === "invoices") {
     const rows = workspaceData.invoices.map((i) => `<tr><td><strong>${escapeHtml(i.id)}</strong></td><td>${escapeHtml(i.customer_name)}<span class="cell-sub">${escapeHtml(i.customer_email)}</span></td><td>${escapeHtml(i.description)}</td><td><span class="status ${i.status === "paid" ? "succeeded" : i.status === "due" ? "processing" : "failed"}">${escapeHtml(i.status)}</span></td><td>${money(Number(i.amount), i.currency)}</td><td>${new Date(`${i.due_date}T00:00:00`).toLocaleDateString()}</td></tr>`).join("");
     content = table(["INVOICE", "CUSTOMER", "DESCRIPTION", "STATUS", "AMOUNT", "DUE"], rows);
@@ -320,7 +320,7 @@ async function loadWorkspaceData() {
       supabase.from("products").select("id, name, description, price, currency, billing_type, platform_type, active, created_at").order("created_at", { ascending: false }),
       supabase.from("payment_links").select("id, product_id, label, slug, amount, currency, status, clicks, environment, billing_interval, created_at").order("created_at", { ascending: false }),
       supabase.from("connectors").select("id, provider, display_name, status, environment").order("display_name"),
-      supabase.from("subscriptions").select("id, customer_name, customer_email, product_name, amount, currency, billing_interval, status, next_invoice_at, created_at").order("created_at", { ascending: false }),
+      supabase.from("subscriptions").select("id, customer_name, customer_email, product_name, amount, currency, billing_interval, status, next_invoice_at, provider, provider_subscription_id, created_at").order("created_at", { ascending: false }),
       supabase.from("invoices").select("id, customer_name, customer_email, description, amount, currency, status, due_date, issued_at").order("issued_at", { ascending: false }),
       supabase.from("developer_apps").select("id,name,platform_type,description,created_at").order("created_at", { ascending: false }),
       supabase.from("api_keys").select("id,app_id,environment,key_type,key_prefix,revoked_at,created_at").order("created_at", { ascending: false }),
@@ -710,6 +710,13 @@ document.querySelector("#extraView").addEventListener("click", async (event) => 
       if(data?.error) throw new Error(data.error);
       await loadWorkspaceData();
       showToast("Webhook endpoint deleted",true);
+    } else if (button.dataset.action === "cancel-subscription") {
+      if(!window.confirm("Cancel this subscription with PayPal? The customer will not be billed again.")) return;
+      const {data,error} = await supabase.functions.invoke("merchant-api",{body:{action:"cancel-subscription",subscription_id:button.dataset.id}});
+      if(error) throw error;
+      if(data?.error) throw new Error(data.error);
+      await loadWorkspaceData();
+      showToast("Subscription cancellation confirmed by PayPal",true);
     } else if (button.dataset.action === "toggle-connector") {
       showToast("Connect this provider with its credentials to enable checkout.");
     } else if (button.dataset.action === "setting-toggle") {
