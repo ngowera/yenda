@@ -39,6 +39,10 @@ async function getCheckoutProduct(userId: string, productId: string) {
   return data
 }
 
+function isValidAmount(value: number) {
+  return Number.isFinite(value) && value > 0 && value <= 1000000 && Math.abs(value * 100 - Math.round(value * 100)) < 1e-7
+}
+
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok', { headers: { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, apikey, content-type, x-client-info', 'Access-Control-Allow-Methods': 'POST, OPTIONS' } })
   if (req.method !== 'POST') return json({ error: 'Method not allowed' }, 405)
@@ -53,9 +57,10 @@ Deno.serve(async (req) => {
       const productId = String(body.product_id || '') || null
       const product = productId ? await getCheckoutProduct(key.user_id, productId) : null
       const label = String(product?.name || body.label || 'App checkout').trim().slice(0,120)
-      const amount = Number(product?.price ?? body.amount)
+      const amountMode = product ? 'fixed' : body.amount_mode === 'customer' ? 'customer' : 'fixed'
+      const amount = amountMode === 'customer' ? null : Number(product?.price ?? body.amount)
       const currency = String(product?.currency || body.currency || 'USD')
-      if(!Number.isFinite(amount)||amount<=0||amount>1000000||!['USD','EUR','GBP','MWK'].includes(currency)) return json({error:'Invalid amount or currency.'},400)
+      if((amountMode === 'fixed' && !isValidAmount(Number(amount)))||!['USD','EUR','GBP','MWK'].includes(currency)) return json({error:'Invalid amount or currency. Use no more than two decimal places.'},400)
       const requestedEnvironment = body.environment
       if (requestedEnvironment !== undefined && !['test','live'].includes(requestedEnvironment)) return json({error:'Environment must be test or live.'},400)
       const environment = key.environment === 'both'
@@ -67,17 +72,18 @@ Deno.serve(async (req) => {
       const {data:merchantProfile} = await admin.from('merchant_profiles').select('username').eq('user_id',key.user_id).maybeSingle()
       if(!merchantProfile?.username) return json({error:'Set your payment page username in Settings before creating links.'},409)
       const billingInterval = ['monthly','yearly'].includes(body.billing_interval) ? body.billing_interval as 'monthly'|'yearly' : null
+      if (amountMode === 'customer' && billingInterval) return json({error:'Payer-entered amounts are available for one-time payments only.'},400)
       if(product?.billing_type==='one_time' && billingInterval) return json({error:'This product is set up for a one-time payment.'},400)
       if(product?.billing_type==='recurring' && !billingInterval) return json({error:'Choose a monthly or yearly interval for this recurring product.'},400)
       if(billingInterval && (currency==='MWK' || !providers?.some((row:any)=>row.provider==='paypal'))) return json({error:'Subscriptions currently require a connected PayPal account and USD, EUR, or GBP.'},409)
       const usable = (providers||[]).some((row:any)=>row.provider==='paychangu'&&['USD','MWK'].includes(currency) || row.provider==='paypal'&&['USD','EUR','GBP'].includes(currency))
       if(!usable) return json({error:`No connected ${environment==='test'?'Sandbox':'Live'} provider accepts ${currency}.`},409)
-      const providerPlanId = billingInterval ? await createPaypalPlan(key.user_id,environment,label,amount,currency,billingInterval) : null
-      const {data:link,error} = await admin.from('payment_links').insert({user_id:key.user_id,product_id:productId,label,amount,currency,environment,status:'active',billing_interval:billingInterval,provider_plan_id:providerPlanId}).select('id,slug,label,amount,currency,environment,billing_interval').single()
+      const providerPlanId = billingInterval ? await createPaypalPlan(key.user_id,environment,label,Number(amount),currency,billingInterval) : null
+      const {data:link,error} = await admin.from('payment_links').insert({user_id:key.user_id,product_id:productId,label,amount_mode:amountMode,amount,currency,environment,status:'active',billing_interval:billingInterval,provider_plan_id:providerPlanId}).select('id,slug,label,amount_mode,amount,currency,environment,billing_interval').single()
       if(error) throw error
       await admin.from('api_keys').update({last_used_at:new Date().toISOString()}).eq('id',key.id)
       const checkoutUrl = `https://yendapay.afrisoft.space/${encodeURIComponent(merchantProfile.username)}/${encodeURIComponent(link.slug)}`
-      return json({id:link.id,label:link.label,amount:link.amount,currency:link.currency,environment,checkout_url:checkoutUrl},201)
+      return json({id:link.id,label:link.label,amount_mode:link.amount_mode,amount:link.amount,currency:link.currency,environment,checkout_url:checkoutUrl},201)
     }
     const user = await signedInUser(req)
     if (!user) return json({ error: 'Sign in again to continue' }, 401)
@@ -157,24 +163,26 @@ Deno.serve(async (req) => {
       const productId = String(body.product_id || '') || null
       const product = productId ? await getCheckoutProduct(user.id, productId) : null
       const label = String(product?.name || body.label || 'Dashboard test payment').trim().slice(0,120)
-      const amount = Number(product?.price ?? body.amount)
+      const amountMode = product ? 'fixed' : body.amount_mode === 'customer' ? 'customer' : 'fixed'
+      const amount = amountMode === 'customer' ? null : Number(product?.price ?? body.amount)
       const currency = String(product?.currency || body.currency || 'USD')
       const environment = body.environment === 'live' ? 'live' : 'test'
-      if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000 || !['USD','EUR','GBP','MWK'].includes(currency)) return json({ error: 'Invalid amount or currency.' }, 400)
+      if ((amountMode === 'fixed' && !isValidAmount(Number(amount))) || !['USD','EUR','GBP','MWK'].includes(currency)) return json({ error: 'Invalid amount or currency. Use no more than two decimal places.' }, 400)
       const {data:available,error:availableError}=await admin.from('provider_accounts').select('provider').eq('user_id',user.id).eq('environment',environment).limit(1)
       if(availableError) throw availableError
       if(!available?.length) return json({error:`Connect a ${environment==='test'?'Sandbox':'Live'} payment provider before creating checkout.`},409)
       const {data:merchantProfile} = await admin.from('merchant_profiles').select('username').eq('user_id',user.id).maybeSingle()
       if(!merchantProfile?.username) return json({error:'Set your payment page username in Settings before creating links.'},409)
       const billingInterval = ['monthly','yearly'].includes(body.billing_interval) ? body.billing_interval : null
+      if (amountMode === 'customer' && billingInterval) return json({error:'Payer-entered amounts are available for one-time payments only.'},400)
       if(product?.billing_type==='one_time' && billingInterval) return json({error:'This product is set up for a one-time payment.'},400)
       if(product?.billing_type==='recurring' && !billingInterval) return json({error:'Choose a monthly or yearly interval for this recurring product.'},400)
       if(billingInterval && (currency === 'MWK' || !available.some((row:any)=>row.provider==='paypal'))) return json({error:'Subscriptions currently require a connected PayPal account and USD, EUR, or GBP. Mobile-money subscription billing is unavailable until the provider supports it.'},409)
       const usable = available.some((row:any)=>row.provider==='paychangu'&&['MWK','USD'].includes(currency) || row.provider==='paypal'&&['USD','EUR','GBP'].includes(currency))
       if(!usable) return json({error:`No connected ${environment==='test'?'Sandbox':'Live'} provider accepts ${currency}.`},409)
-      if(!billingInterval && available.some((row:any)=>row.provider==='paychangu') && ['MWK','USD'].includes(currency) && !Number.isInteger(amount)) return json({error:'PayChangu checkout requires whole-number amounts.'},400)
-      const paypalPlanId = billingInterval ? await createPaypalPlan(user.id,environment,label,amount,currency,billingInterval) : null
-      const { data: link, error } = await admin.from('payment_links').insert({ user_id:user.id, product_id:productId, label, amount, currency, environment, status:'active', billing_interval:billingInterval, provider_plan_id:paypalPlanId }).select('id,slug,amount,currency,label,environment,billing_interval').single()
+      if(amountMode === 'fixed' && !billingInterval && available.some((row:any)=>row.provider==='paychangu') && ['MWK','USD'].includes(currency) && !Number.isInteger(Number(amount))) return json({error:'PayChangu checkout requires whole-number amounts.'},400)
+      const paypalPlanId = billingInterval ? await createPaypalPlan(user.id,environment,label,Number(amount),currency,billingInterval) : null
+      const { data: link, error } = await admin.from('payment_links').insert({ user_id:user.id, product_id:productId, label, amount_mode:amountMode, amount, currency, environment, status:'active', billing_interval:billingInterval, provider_plan_id:paypalPlanId }).select('id,slug,amount_mode,amount,currency,label,environment,billing_interval').single()
       if (error) throw error
       const checkout = `https://yendapay.afrisoft.space/${encodeURIComponent(merchantProfile.username)}/${encodeURIComponent(link.slug)}`
       return json({ link, checkout_url: checkout }, 201)
@@ -190,18 +198,63 @@ Deno.serve(async (req) => {
       return json({link:data})
     }
 
+    if (body.action === 'cancel-subscription') {
+      const subscriptionId = String(body.subscription_id || '')
+      if (!subscriptionId) return json({error:'Choose a subscription to cancel.'},400)
+      const {data:subscription,error:subscriptionError} = await admin.from('subscriptions')
+        .select('id,provider,provider_subscription_id,environment,status')
+        .eq('id',subscriptionId).eq('user_id',user.id).maybeSingle()
+      if (subscriptionError) throw subscriptionError
+      if (!subscription || subscription.provider !== 'paypal' || !subscription.provider_subscription_id || !['test','live'].includes(subscription.environment)) return json({error:'This subscription cannot be cancelled through the connected provider.'},409)
+      if (!['active','past_due'].includes(subscription.status)) return json({error:'Only active or past-due subscriptions can be cancelled.'},409)
+      const account = await paypalAccount(user.id,subscription.environment)
+      const {base,token} = await paypalToken(account.client_id,account.clientSecret,subscription.environment)
+      const response = await fetch(`${base}/v1/billing/subscriptions/${encodeURIComponent(subscription.provider_subscription_id)}/cancel`,{
+        method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify({reason:'Cancelled by the merchant in Yenda Pay.'})
+      })
+      if (!response.ok) {
+        const result = await response.json().catch(()=>({}))
+        throw new Error(result.message || `PayPal could not cancel this subscription (HTTP ${response.status}).`)
+      }
+      const {data:updated,error:updateError} = await admin.from('subscriptions').update({status:'canceled'}).eq('id',subscription.id).eq('user_id',user.id).select('id,status').single()
+      if (updateError) throw updateError
+      return json({subscription:updated})
+    }
+
     if (body.action === 'connect-paypal') {
       const environment = body.environment === 'live' ? 'live' : 'test'
       const clientId = String(body.client_id || '').trim()
       const clientSecret = String(body.client_secret || '').trim()
-      const webhookId = String(body.webhook_id || '').trim() || null
+      let webhookId = String(body.webhook_id || '').trim() || null
       if (clientId.length < 10 || clientSecret.length < 10) return json({ error: 'Enter the PayPal app Client ID and Secret.' }, 400)
-      if (!webhookId) return json({error:'Create a PayPal webhook for the Yenda Pay callback URL and enter its webhook ID.'},400)
-      await paypalToken(clientId, clientSecret, environment)
+      const {base,token} = await paypalToken(clientId, clientSecret, environment)
+      const apiSite = (Deno.env.get('YENDA_API_URL') || projectUrl).replace(/\/$/,'')
+      const webhookUrl = `${apiSite}/functions/v1/checkout?action=paypal-webhook`
+      if (!webhookId) {
+        const existing = await paypalRequest(base,token,'/v1/notifications/webhooks','GET')
+        const match = (existing.webhooks || []).find((webhook:any)=>webhook.url === webhookUrl)
+        if (match?.id) webhookId = String(match.id)
+        else {
+          const created = await paypalRequest(base,token,'/v1/notifications/webhooks','POST',{
+            url:webhookUrl,
+            event_types:[
+              'PAYMENT.CAPTURE.COMPLETED',
+              'PAYMENT.CAPTURE.DENIED',
+              'BILLING.SUBSCRIPTION.ACTIVATED',
+              'BILLING.SUBSCRIPTION.CANCELLED',
+              'BILLING.SUBSCRIPTION.SUSPENDED',
+              'BILLING.SUBSCRIPTION.PAYMENT.FAILED',
+              'PAYMENT.SALE.COMPLETED',
+            ].map((name)=>({name})),
+          })
+          webhookId = String(created.id || '') || null
+        }
+      }
+      if (!webhookId) throw new Error('PayPal did not return a webhook ID. Check the app permissions and try again.')
       const vaultId = await vaultStore(clientSecret, `yenda-pay-paypal-${user.id}-${environment}`)
       const { error } = await admin.from('provider_accounts').upsert({ user_id:user.id, provider:'paypal', environment, client_id:clientId, client_secret_vault_id:vaultId, webhook_id:webhookId }, { onConflict:'user_id,provider,environment' })
       if (error) throw error
-      return json({ connected:true, provider:'paypal', environment, webhook_configured:Boolean(webhookId) })
+      return json({ connected:true, provider:'paypal', environment, webhook_configured:true, webhook_url:webhookUrl })
     }
 
     if (body.action === 'connect-paychangu') {

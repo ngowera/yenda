@@ -1,6 +1,6 @@
 # yendapay.afrisoft.space
 
-The app now creates branded merchant pages at `https://yendapay.afrisoft.space/<username>` and payment URLs at `https://yendapay.afrisoft.space/<username>/<payment-link-id>`. Merchant usernames are unique, saved per signed-in account, and cannot use the app's reserved route names. The merchant page lists only active links; checkout verifies that the link belongs to the username in the URL.
+The app now creates branded merchant pages at `https://yendapay.afrisoft.space/<username>` and payment URLs at `https://yendapay.afrisoft.space/<username>/<payment-link-slug>`. Merchant usernames are unique, saved per signed-in account, and cannot use the app's reserved route names. The merchant page lists only active links; checkout verifies that the link belongs to the username in the URL. For payer-entered links, the customer chooses the amount on the hosted checkout screen.
 
 ## GitHub Pages storefront
 
@@ -18,9 +18,12 @@ The root domain serves the static storefront. Do not send provider POST callback
 
 1. In Supabase project settings, add `api.yendapay.afrisoft.space` under Custom Domains.
 2. Add the exact CNAME and TXT verification records Supabase gives you in the DNS panel for `afrisoft.space`, then verify and activate the custom domain in Supabase.
-3. Once the API domain is active, register these provider callbacks:
+3. In the Supabase dashboard, set the Edge Function secret `YENDA_API_URL=https://api.yendapay.afrisoft.space`, then redeploy `checkout` and `merchant-api`. Until this is set, both functions use the project API URL.
+4. Register the POST webhook URLs with the providers:
    - PayPal: `https://api.yendapay.afrisoft.space/functions/v1/checkout?action=paypal-webhook`
    - PayChangu: `https://api.yendapay.afrisoft.space/functions/v1/checkout?action=paychangu-webhook`
+
+The checkout function automatically sends PayChangu's hosted-checkout IPN callback URL in each payment request. The signed provider webhook URL above is separately registered in the PayChangu dashboard. PayPal webhooks are created or reused automatically when a merchant connects PayPal; its callback uses the project API URL until `YENDA_API_URL` is set.
 
 Until that custom API domain is active, continue using the current project callback URLs shown in Developers. The app displays both URLs so provider configuration can continue during DNS setup. Supabase custom domains are configured separately from the static storefront host and may require a paid Supabase add-on.
 

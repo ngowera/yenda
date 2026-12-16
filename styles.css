@@ -38,7 +38,7 @@
 .mode-switch-note.visible{visibility:visible}
 @media(max-width:700px){.mode-switch-note{display:none}}
 .small-action.danger-action{color:#b42318;border-color:#f0c8c5}.field-hint{color:#7b8596;font-size:9px;line-height:1.45}
-.link-create-card{grid-template-columns:minmax(180px,2fr) minmax(120px,1fr) minmax(130px,1fr) minmax(150px,1fr) auto}
+.link-create-card{grid-template-columns:repeat(3,minmax(0,1fr))}.link-create-card label[hidden]{display:none}.link-form-message{grid-column:1/-1}
 @media(max-width:760px){.link-create-card{grid-template-columns:1fr 1fr}}
 .auth-layout{min-height:100vh;padding:0;background:#fff;display:grid;grid-template-columns:minmax(430px,.86fr) minmax(450px,1.14fr);align-items:stretch;gap:0}
 .auth-form-panel{display:flex;align-items:center;justify-content:center;padding:48px clamp(32px,6vw,92px)}
