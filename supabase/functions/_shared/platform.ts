@@ -64,7 +64,7 @@ export async function paypalAccount(userId: string, environment: 'test' | 'live'
   return { ...data, clientSecret }
 }
 
-export async function providerAccount(userId: string, provider: 'paypal'|'paychangu', environment: 'test'|'live') {
+export async function providerAccount(userId: string, provider: 'paypal'|'paychangu'|'malipo', environment: 'test'|'live') {
   const {data,error} = await admin.from('provider_accounts').select('id,provider,environment,client_id,client_secret_vault_id,webhook_id,webhook_secret_vault_id')
     .eq('user_id',userId).eq('provider',provider).eq('environment',environment).maybeSingle()
   if(error) throw error
