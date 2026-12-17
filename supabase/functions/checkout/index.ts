@@ -56,7 +56,11 @@ async function completeSession(sessionId: string, paypalOrderId: string, ownerId
     if(linked?.invoice_id) {
       const {data:invoice,error:invoiceError}=await admin.from('invoices').update({status:'paid',paid_at:new Date().toISOString(),payment_id:paymentRecord?.payment_id || null}).eq('id',linked.invoice_id).eq('user_id',ownerId).neq('status','paid').select('id,customer_email,amount,currency').maybeSingle()
       if(invoiceError) throw invoiceError
-      if(invoice) await emitMerchantEvent(ownerId,'invoice.paid',{invoice_id:invoice.id,payment_id:paymentRecord?.payment_id || null,customer_email:invoice.customer_email,amount:invoice.amount,currency:invoice.currency})
+      if(invoice) {
+        const {error:disableError}=await admin.from('payment_links').update({status:'inactive'}).eq('id',session.payment_link_id).eq('user_id',ownerId)
+        if(disableError) throw disableError
+        await emitMerchantEvent(ownerId,'invoice.paid',{invoice_id:invoice.id,payment_id:paymentRecord?.payment_id || null,customer_email:invoice.customer_email,amount:invoice.amount,currency:invoice.currency})
+      }
     }
   }
   await emitMerchantEvent(ownerId,'payment.succeeded',{payment_id:existing?.payment_id || null,order_id:paypalOrderId,capture_id:capture.id,amount:value,currency:session.currency,environment})
@@ -88,7 +92,11 @@ async function verifyPaychanguTransaction(session: any) {
     if(linked?.invoice_id) {
       const {data:invoice,error:invoiceError}=await admin.from('invoices').update({status:'paid',paid_at:new Date().toISOString(),payment_id:paymentRecord?.payment_id || null}).eq('id',linked.invoice_id).eq('user_id',session.user_id).neq('status','paid').select('id,customer_email,amount,currency').maybeSingle()
       if(invoiceError) throw invoiceError
-      if(invoice) await emitMerchantEvent(session.user_id,'invoice.paid',{invoice_id:invoice.id,payment_id:paymentRecord?.payment_id || null,customer_email:invoice.customer_email,amount:invoice.amount,currency:invoice.currency})
+      if(invoice) {
+        const {error:disableError}=await admin.from('payment_links').update({status:'inactive'}).eq('id',session.payment_link_id).eq('user_id',session.user_id)
+        if(disableError) throw disableError
+        await emitMerchantEvent(session.user_id,'invoice.paid',{invoice_id:invoice.id,payment_id:paymentRecord?.payment_id || null,customer_email:invoice.customer_email,amount:invoice.amount,currency:invoice.currency})
+      }
     }
   }
   await emitMerchantEvent(session.user_id,'payment.succeeded',{payment_id:existing?.payment_id || null,transaction_ref:session.provider_order_id,amount:transaction.amount,currency:session.currency,provider:'paychangu',environment:session.environment})
