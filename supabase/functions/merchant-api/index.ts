@@ -163,11 +163,10 @@ Deno.serve(async (req) => {
       const environment = body.environment === 'live' ? 'live' : 'test'
       const account = await paypalAccount(user.id,environment)
       const {base,token} = await paypalToken(account.client_id,account.clientSecret,environment)
-      let next = ''
+      let nextQuery = '?page_size=50'
       let synced = 0
       for (let page = 0; page < 5; page++) {
-        const query = new URLSearchParams({page_size:'50',...(next ? {next_page_token:next} : {})})
-        const batch = await paypalRequest(base,token,`/v1/customer/disputes?${query.toString()}`,'GET')
+        const batch = await paypalRequest(base,token,`/v1/customer/disputes${nextQuery}`,'GET')
         for (const item of batch.items || []) {
           const disputed = item.disputed_transactions?.[0] || {}
           const providerPaymentId = String(disputed.seller_transaction_id || '')
@@ -184,9 +183,11 @@ Deno.serve(async (req) => {
           if(error) throw error
           synced++
         }
-        next = String(batch.links?.find((link:any)=>link.rel==='next')?.href?.split('next_page_token=')[1] || '')
-        if (!next || !batch.items?.length) break
-        try { next = decodeURIComponent(next.split('&')[0]) } catch { next = next.split('&')[0] }
+        const nextHref = batch.links?.find((link:any)=>link.rel==='next')?.href
+        if (!nextHref || !batch.items?.length) break
+        const nextUrl = new URL(nextHref,base)
+        if (nextUrl.origin !== new URL(base).origin || !nextUrl.search) throw new Error('PayPal returned an invalid dispute pagination link.')
+        nextQuery = nextUrl.search
       }
       return json({synced,environment,provider:'paypal',note:'PayPal disputes are synchronized. A CHARGEBACK lifecycle stage is classified as a chargeback; respond to cases in PayPal Resolution Center.'})
     }
