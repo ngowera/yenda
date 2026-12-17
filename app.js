@@ -20,6 +20,7 @@ const supabase = createClient(config.url, config.publishableKey, {
 let currentUser = null;
 let activeEnvironment = sessionStorage.getItem("yenda-pay-environment") === "live" ? "live" : "sandbox";
 let payments = [];
+let paymentRefunds = [];
 let workspaceData = { products: [], payment_links: [], connectors: [], subscriptions: [], invoices: [], developer_apps: [], api_keys: [], webhook_endpoints: [], webhook_deliveries: [] };
 let activeFilter = "all";
 let activeMethod = "all";
@@ -141,13 +142,17 @@ function renderPayments() {
     const brand = method.startsWith("Mastercard") ? "MC" : method.startsWith("Apple") ? "AP" : method.startsWith("Link") ? "LI" : "VISA";
     const date = new Date(payment.created_at);
     const status = escapeHtml(payment.status);
+    const refunds = paymentRefunds.filter((item) => item.payment_id === payment.payment_id);
+    const pendingRefund = refunds.find((item) => item.status === "pending");
+    const remaining = Math.max(0, Number(payment.amount) - Number(payment.refunded_amount || 0) - refunds.filter((item) => item.status === "pending").reduce((sum,item)=>sum+Number(item.amount),0));
+    const refundControl = payment.provider === "paypal" && payment.status === "succeeded" ? pendingRefund ? `<button class="small-action" data-refund-sync="${escapeHtml(pendingRefund.id)}">Check refund</button>` : remaining > 0 ? `<button class="small-action" data-refund-payment="${escapeHtml(payment.payment_id)}" data-remaining="${remaining}">Refund</button>` : `<span class="cell-sub">Refunded</span>` : payment.provider === "paychangu" && payment.status === "succeeded" ? `<span class="cell-sub" title="Issue PayChangu refunds in its merchant dashboard">Manual refund</span>` : "";
     return `<tr>
       <td><span class="payment-id">${escapeHtml(payment.payment_id)}</span><span class="cell-sub">${payment.environment === "live" ? "Live payment" : "Sandbox payment"}</span></td>
       <td><div class="customer-cell"><span class="customer-avatar">${initials}</span><span><span class="customer-name">${name}</span><span class="cell-sub">${email}</span></span></div></td>
       <td>${date.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}</td>
       <td><span class="method-cell"><span class="card-brand ${brand.toLowerCase()}">${brand}</span>${method}</span></td>
       <td><span class="status ${status}">${status[0].toUpperCase() + status.slice(1)}</span></td>
-      <td class="amount-cell">${money(Number(payment.amount), payment.currency)}</td>
+      <td class="amount-cell">${money(Number(payment.amount), payment.currency)}<span class="cell-sub">${refundControl}</span></td>
     </tr>`;
   }).join("");
 
@@ -343,7 +348,8 @@ async function loadWorkspaceData() {
   if (workspaceLoad) return workspaceLoad;
   workspaceLoad = (async () => {
     const [paymentResult, ...resources] = await Promise.all([
-      supabase.from("payments").select("payment_id, customer_name, customer_email, amount, currency, payment_method, status, environment, provider, created_at").not("provider", "is", null).order("created_at", { ascending: false }).limit(500),
+      supabase.from("payments").select("payment_id, customer_name, customer_email, amount, currency, payment_method, status, environment, provider, provider_capture_id, refunded_amount, created_at").not("provider", "is", null).order("created_at", { ascending: false }).limit(500),
+      supabase.from("payment_refunds").select("id,payment_id,amount,currency,status,created_at").order("created_at",{ascending:false}),
       supabase.from("products").select("id, name, description, price, currency, billing_type, platform_type, active, created_at").order("created_at", { ascending: false }),
       supabase.from("payment_links").select("id, product_id, label, slug, amount_mode, amount, currency, status, clicks, environment, billing_interval, created_at").order("created_at", { ascending: false }),
       supabase.from("connectors").select("id, provider, display_name, status, environment").order("display_name"),
@@ -357,11 +363,12 @@ async function loadWorkspaceData() {
     ]);
     if (paymentResult.error) showToast(`Could not load payments: ${paymentResult.error.message}`);
     else payments = paymentResult.data || [];
-    const keys = ["products", "payment_links", "connectors", "subscriptions", "invoices", "developer_apps", "api_keys", "webhook_endpoints", "webhook_deliveries", "merchant_profile"];
+    const keys = ["payment_refunds", "products", "payment_links", "connectors", "subscriptions", "invoices", "developer_apps", "api_keys", "webhook_endpoints", "webhook_deliveries", "merchant_profile"];
     keys.forEach((key, index) => {
       if (resources[index].error) showToast(`Could not load ${key.replace("_", " ")}: ${resources[index].error.message}`);
       else workspaceData[key] = resources[index].data || [];
     });
+    paymentRefunds = workspaceData.payment_refunds || [];
     document.querySelector("#paymentsNavCount").textContent = payments.length;
     await refreshProviderStatus();
     renderPayments();
@@ -510,6 +517,31 @@ document.querySelectorAll(".tab").forEach((tab) => tab.addEventListener("click",
   renderPayments();
 }));
 document.querySelector("#searchInput").addEventListener("input", renderPayments);
+rows.addEventListener("click", async (event) => {
+  const button = event.target.closest("[data-refund-payment], [data-refund-sync]");
+  if (!button) return;
+  try {
+    button.disabled = true;
+    let action;
+    if (button.dataset.refundPayment) {
+      const maximum = Number(button.dataset.remaining);
+      const input = prompt(`Refund amount (up to ${maximum.toFixed(2)}). Enter the full remaining amount or a partial amount:`, maximum.toFixed(2));
+      if (input === null) return;
+      const amount = Number(input);
+      if (!Number.isFinite(amount) || amount <= 0 || amount > maximum) throw new Error("Enter an amount within the remaining refundable balance.");
+      const currency = payments.find(p=>p.payment_id===button.dataset.refundPayment)?.currency;
+      if (!confirm(`Send a ${money(amount,currency)} refund to PayPal? This action cannot be undone.`)) return;
+      action = {action:"refund-payment",payment_id:button.dataset.refundPayment,amount};
+    } else action = {action:"sync-payment-refund",refund_id:button.dataset.refundSync};
+    const {data,error}=await supabase.functions.invoke("merchant-api",{body:action});
+    if(error) throw error;
+    if(data?.error) throw new Error(data.error);
+    showToast(data.message || "Refund status updated.",true);
+    workspaceLoad = null;
+    await loadWorkspaceData();
+  } catch(error) { showToast(error.message || "Refund request failed."); }
+  finally { button.disabled = false; }
+});
 
 document.querySelector("#exportBtn").addEventListener("click", () => {
   const heading = ["Payment ID", "Customer", "Email", "Date", "Method", "Status", "Amount", "Currency"];
