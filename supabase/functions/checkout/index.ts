@@ -63,7 +63,7 @@ async function completeSession(sessionId: string, paypalOrderId: string, ownerId
       }
     }
   }
-  await emitMerchantEvent(ownerId,'payment.succeeded',{payment_id:existing?.payment_id || null,order_id:paypalOrderId,capture_id:capture.id,amount:value,currency:session.currency,environment})
+  await emitMerchantEvent(ownerId,'payment.succeeded',{payment_id:paymentRecord?.payment_id || null,order_id:paypalOrderId,capture_id:capture.id,amount:value,currency:session.currency,environment})
   return updated
 }
 
@@ -99,7 +99,7 @@ async function verifyPaychanguTransaction(session: any) {
       }
     }
   }
-  await emitMerchantEvent(session.user_id,'payment.succeeded',{payment_id:existing?.payment_id || null,transaction_ref:session.provider_order_id,amount:transaction.amount,currency:session.currency,provider:'paychangu',environment:session.environment})
+  await emitMerchantEvent(session.user_id,'payment.succeeded',{payment_id:paymentRecord?.payment_id || null,transaction_ref:session.provider_order_id,amount:transaction.amount,currency:session.currency,provider:'paychangu',environment:session.environment})
   return transaction
 }
 
@@ -249,9 +249,10 @@ async function receivePaypalWebhook(req: Request) {
   if (['BILLING.SUBSCRIPTION.CANCELLED','BILLING.SUBSCRIPTION.SUSPENDED','BILLING.SUBSCRIPTION.PAYMENT.FAILED'].includes(event.event_type)) {
     const subscriptionId = String(resource.id || resource.billing_agreement_id || '')
     const nextStatus = event.event_type.endsWith('PAYMENT.FAILED') ? 'past_due' : 'canceled'
-    const {data:subscription} = await admin.from('subscriptions').select('id,user_id').eq('provider','paypal').eq('provider_subscription_id',subscriptionId).maybeSingle()
-    if(subscription) {
-      await admin.from('subscriptions').update({status:nextStatus}).eq('id',subscription.id)
+    const {data:subscription} = await admin.from('subscriptions').select('id,user_id,status').eq('provider','paypal').eq('provider_subscription_id',subscriptionId).maybeSingle()
+    if(subscription && subscription.status!==nextStatus) {
+      const {error:updateError}=await admin.from('subscriptions').update({status:nextStatus}).eq('id',subscription.id)
+      if(updateError) throw updateError
       await emitMerchantEvent(subscription.user_id,nextStatus==='past_due'?'subscription.payment_failed':'subscription.canceled',{subscription_id:subscriptionId})
     }
   }
