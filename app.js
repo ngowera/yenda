@@ -21,7 +21,7 @@ let currentUser = null;
 let activeEnvironment = sessionStorage.getItem("yenda-pay-environment") === "live" ? "live" : "sandbox";
 let payments = [];
 let paymentRefunds = [];
-let workspaceData = { products: [], payment_links: [], connectors: [], subscriptions: [], invoices: [], developer_apps: [], api_keys: [], webhook_endpoints: [], webhook_deliveries: [] };
+let workspaceData = { products: [], payment_links: [], connectors: [], subscriptions: [], invoices: [], developer_apps: [], api_keys: [], webhook_endpoints: [], webhook_deliveries: [], payment_refunds: [], payment_issues: [] };
 let activeFilter = "all";
 let activeMethod = "all";
 let activeView = "overview";
@@ -222,6 +222,7 @@ async function loadPayments() {
 const viewDetails = {
   overview: ["Overview", "Your test payment activity, stored securely in Supabase."],
   payments: ["Payments", "Verified provider payments saved to your account."],
+  "payment-issues": ["Reversals & disputes", "Provider reported reversals, disputes, and chargebacks."],
   customers: ["Customers", "Customers represented in your payment and invoice records."],
   subscriptions: ["Subscriptions", "Sample recurring billing records stored in Supabase."],
   invoices: ["Invoices", "Sample invoice records stored in Supabase."],
@@ -256,7 +257,11 @@ function renderExtraView() {
   const actionButton = (text, action) => `<button class="button button-primary" data-action="${action}">${escapeHtml(text)}</button>`;
   let content = "";
 
-  if (activeView === "customers") {
+  if (activeView === "payment-issues") {
+    const issues = (workspaceData.payment_issues || []).filter((item) => item.environment === (activeEnvironment === "live" ? "live" : "test"));
+    const issueRows = issues.map((item) => `<tr><td><span class="status ${item.issue_type === "reversal" ? "failed" : item.status === "resolved" ? "succeeded" : "processing"}">${escapeHtml(item.issue_type)}</span></td><td><strong>${escapeHtml(item.provider_case_id)}</strong><span class="cell-sub">${item.payment_id ? `Payment ${escapeHtml(item.payment_id)}` : escapeHtml(item.provider_payment_id || "Payment link unavailable")}</span></td><td>${escapeHtml(item.reason || "—")}</td><td>${escapeHtml(item.lifecycle_stage || "—")}</td><td>${escapeHtml(item.status)}</td><td>${item.amount ? money(Number(item.amount),item.currency) : "—"}</td><td>${item.response_due_at ? new Date(item.response_due_at).toLocaleString() : "—"}</td></tr>`).join("");
+    content = `<section class="developer-card"><div class="section-heading"><div><h3>Provider reported cases</h3><p>PayPal reversals, disputes, and chargeback stage are synchronized from authenticated provider events.</p></div><button class="button button-primary" data-action="sync-payment-issues">Sync PayPal cases</button></div><p class="developer-note">PayPal dispute evidence and claim responses must be submitted in PayPal Resolution Center. PayChangu has no documented dispute or reversal API in the currently connected integration, so those case types are not shown here.</p>${table(["TYPE","CASE / PAYMENT","REASON","LIFECYCLE","STATUS","AMOUNT","RESPONSE DUE"],issueRows)}</section>`;
+  } else if (activeView === "customers") {
     const unique = new Map();
     for (const p of payments) unique.set(p.customer_email.toLowerCase(), { name: p.customer_name, email: p.customer_email, count: 0, totals: {} });
     for (const invoice of workspaceData.invoices) {
@@ -350,6 +355,7 @@ async function loadWorkspaceData() {
     const [paymentResult, ...resources] = await Promise.all([
       supabase.from("payments").select("payment_id, customer_name, customer_email, amount, currency, payment_method, status, environment, provider, provider_capture_id, refunded_amount, created_at").not("provider", "is", null).order("created_at", { ascending: false }).limit(500),
       supabase.from("payment_refunds").select("id,payment_id,amount,currency,status,created_at").order("created_at",{ascending:false}),
+      supabase.from("payment_issues").select("id,provider,environment,issue_type,provider_case_id,provider_payment_id,payment_id,status,lifecycle_stage,reason,amount,currency,response_due_at,updated_at").order("updated_at",{ascending:false}),
       supabase.from("products").select("id, name, description, price, currency, billing_type, platform_type, active, created_at").order("created_at", { ascending: false }),
       supabase.from("payment_links").select("id, product_id, label, slug, amount_mode, amount, currency, status, clicks, environment, billing_interval, created_at").order("created_at", { ascending: false }),
       supabase.from("connectors").select("id, provider, display_name, status, environment").order("display_name"),
@@ -363,7 +369,7 @@ async function loadWorkspaceData() {
     ]);
     if (paymentResult.error) showToast(`Could not load payments: ${paymentResult.error.message}`);
     else payments = paymentResult.data || [];
-    const keys = ["payment_refunds", "products", "payment_links", "connectors", "subscriptions", "invoices", "developer_apps", "api_keys", "webhook_endpoints", "webhook_deliveries", "merchant_profile"];
+    const keys = ["payment_refunds", "payment_issues", "products", "payment_links", "connectors", "subscriptions", "invoices", "developer_apps", "api_keys", "webhook_endpoints", "webhook_deliveries", "merchant_profile"];
     keys.forEach((key, index) => {
       if (resources[index].error) showToast(`Could not load ${key.replace("_", " ")}: ${resources[index].error.message}`);
       else workspaceData[key] = resources[index].data || [];
@@ -705,7 +711,14 @@ document.querySelector("#extraView").addEventListener("click", async (event) => 
   const button = event.target.closest("[data-action]");
   if (!button) return;
   try {
-    if (button.dataset.action === "copy-link") {
+    if (button.dataset.action === "sync-payment-issues") {
+      const {data,error}=await supabase.functions.invoke("merchant-api",{body:{action:"sync-payment-issues",environment:activeEnvironment==="live"?"live":"test"}});
+      if(error) throw error;
+      if(data?.error) throw new Error(data.error);
+      showToast(`Synced ${data.synced} PayPal case records.`,true);
+      workspaceLoad=null;
+      await loadWorkspaceData();
+    } else if (button.dataset.action === "copy-link") {
       await navigator.clipboard.writeText(checkoutUrl(button.dataset.slug));
       showToast("Hosted checkout URL copied", true);
     } else if (button.dataset.action === "connector-filter") {
