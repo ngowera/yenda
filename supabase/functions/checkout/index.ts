@@ -232,6 +232,16 @@ async function receivePaypalWebhook(req: Request) {
     const {data:session} = await admin.from('checkout_sessions').select('id,user_id,environment').eq('provider','paypal').eq('provider_order_id',orderId).maybeSingle()
     if (session) await completeSession(session.id,orderId,session.user_id,session.environment)
   }
+  if (event.event_type === 'PAYMENT.CAPTURE.DENIED') {
+    const orderId=resource.supplementary_data?.related_ids?.order_id || resource.custom_id
+    const {data:session,error:sessionError}=await admin.from('checkout_sessions').select('id,user_id,environment,amount,currency,status').eq('provider','paypal').eq('provider_order_id',orderId).maybeSingle()
+    if(sessionError) throw sessionError
+    if(session && session.status!=='completed') {
+      const {error:updateError}=await admin.from('checkout_sessions').update({status:'failed',updated_at:new Date().toISOString()}).eq('id',session.id)
+      if(updateError) throw updateError
+      await emitMerchantEvent(session.user_id,'payment.failed',{checkout_session_id:session.id,amount:session.amount,currency:session.currency,provider:'paypal',environment:session.environment})
+    }
+  }
   if (event.event_type === 'BILLING.SUBSCRIPTION.ACTIVATED') {
     const {data:session} = await admin.from('checkout_sessions').select('*').eq('provider','paypal').eq('provider_order_id',resource.id).maybeSingle()
     if(session) await verifyPaypalSubscription(session,resource.id)
