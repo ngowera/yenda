@@ -309,7 +309,8 @@ Deno.serve(async (req) => {
       const currency=String(body.currency||'USD')
       const environment=body.environment==='live'?'live':'test'
       const dueDate=String(body.due_date||'')
-      if(customerName.length<1||customerName.length>120||!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(customerEmail)||customerEmail.length>254||description.length<1||description.length>160||!isValidAmount(amount)||!['USD','EUR','GBP','MWK'].includes(currency)||!/^\\d{4}-\\d{2}-\\d{2}$/.test(dueDate)||Number.isNaN(Date.parse(`${dueDate}T00:00:00Z'))) return json({error:'Check the invoice details, amount, currency, and due date.'},400)
+      const dueDateTimestamp=Date.parse(`${dueDate}T00:00:00Z`)
+      if(customerName.length<1||customerName.length>120||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customerEmail)||customerEmail.length>254||description.length<1||description.length>160||!isValidAmount(amount)||!['USD','EUR','GBP','MWK'].includes(currency)||!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)||!Number.isFinite(dueDateTimestamp)||new Date(dueDateTimestamp).toISOString().slice(0,10)!==dueDate) return json({error:'Check the invoice details, amount, currency, and due date.'},400)
       const {data:merchantProfile,error:profileError}=await admin.from('merchant_profiles').select('username').eq('user_id',user.id).maybeSingle()
       if(profileError) throw profileError
       if(!merchantProfile?.username) return json({error:'Set your payment page username in Settings before issuing invoices.'},409)
