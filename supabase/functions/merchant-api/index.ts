@@ -159,6 +159,43 @@ Deno.serve(async (req) => {
       if (settleError) throw settleError
       return json({refund:{...refund,provider_refund_id:result.id||refund.provider_refund_id,status},message:status==='completed'?'Refund completed by PayPal.':status==='pending'?'PayPal accepted the refund request; its status is still pending.':'PayPal marked the refund as failed.'})
     }
+    if (body.action === 'sync-payment-issues') {
+      const environment = body.environment === 'live' ? 'live' : 'test'
+      const account = await paypalAccount(user.id,environment)
+      const {base,token} = await paypalToken(account.client_id,account.clientSecret,environment)
+      let nextQuery = '?page_size=50'
+      let synced = 0
+      for (let page = 0; page < 5; page++) {
+        const batch = await paypalRequest(base,token,`/v1/customer/disputes${nextQuery}`,'GET')
+        for (const item of batch.items || []) {
+          const disputeId = String(item.dispute_id || '')
+          if (!disputeId) continue
+          const needsResponse = ['OPEN','WAITING_FOR_SELLER_RESPONSE','UNDER_REVIEW'].includes(String(item.status || '').toUpperCase())
+          const detail = needsResponse ? await paypalRequest(base,token,`/v1/customer/disputes/${encodeURIComponent(disputeId)}`,'GET') : item
+          const disputed = detail.disputed_transactions?.[0] || {}
+          const providerPaymentId = String(disputed.seller_transaction_id || '')
+          const {data:payment} = providerPaymentId ? await admin.from('payments').select('payment_id').eq('user_id',user.id).eq('provider','paypal').eq('environment',environment).eq('provider_capture_id',providerPaymentId).maybeSingle() : {data:null}
+          const stage = String(detail.dispute_life_cycle_stage || item.dispute_life_cycle_stage || '')
+          const issueType = ['CHARGEBACK','PRE_ARBITRATION','ARBITRATION'].includes(stage) ? 'chargeback' : 'dispute'
+          const disputeAmount = detail.dispute_amount || item.dispute_amount || {}
+          const {error} = await admin.from('payment_issues').upsert({
+            user_id:user.id,provider:'paypal',environment,issue_type:issueType,provider_case_id:disputeId,
+            provider_payment_id:providerPaymentId || null,payment_id:payment?.payment_id || null,status:String(detail.status || item.status || 'OPEN').toLowerCase(),
+            lifecycle_stage:stage || null,reason:String(detail.reason || item.reason || '').slice(0,200),amount:Number(disputeAmount.value || 0) || null,
+            currency:disputeAmount.currency_code || null,response_due_at:detail.seller_response_due_date || null,
+            provider_updated_at:detail.update_time || item.update_time || null,updated_at:new Date().toISOString()
+          },{onConflict:'provider,environment,provider_case_id'})
+          if(error) throw error
+          synced++
+        }
+        const nextHref = batch.links?.find((link:any)=>link.rel==='next')?.href
+        if (!nextHref || !batch.items?.length) break
+        const nextUrl = new URL(nextHref,base)
+        if (nextUrl.origin !== new URL(base).origin || !nextUrl.search) throw new Error('PayPal returned an invalid dispute pagination link.')
+        nextQuery = nextUrl.search
+      }
+      return json({synced,environment,provider:'paypal',note:'PayPal disputes are synchronized. A CHARGEBACK lifecycle stage is classified as a chargeback; respond to cases in PayPal Resolution Center.'})
+    }
     if (body.action === 'provider-status') {
       const {data,error} = await admin.from('provider_accounts').select('provider,environment,webhook_id,connected_at').eq('user_id',user.id)
       if (error) throw error
@@ -304,6 +341,12 @@ Deno.serve(async (req) => {
       const {base,token} = await paypalToken(clientId, clientSecret, environment)
       const apiSite = (Deno.env.get('YENDA_API_URL') || projectUrl).replace(/\/$/,'')
       const webhookUrl = `${apiSite}/functions/v1/checkout?action=paypal-webhook`
+      const requiredWebhookEvents = [
+        'PAYMENT.CAPTURE.COMPLETED','PAYMENT.CAPTURE.DENIED','PAYMENT.CAPTURE.REVERSED',
+        'CUSTOMER.DISPUTE.CREATED','CUSTOMER.DISPUTE.UPDATED','CUSTOMER.DISPUTE.RESOLVED',
+        'BILLING.SUBSCRIPTION.ACTIVATED','BILLING.SUBSCRIPTION.CANCELLED','BILLING.SUBSCRIPTION.SUSPENDED',
+        'BILLING.SUBSCRIPTION.PAYMENT.FAILED','PAYMENT.SALE.COMPLETED',
+      ].map((name)=>({name}))
       if (!webhookId) {
         const existing = await paypalRequest(base,token,'/v1/notifications/webhooks','GET')
         const match = (existing.webhooks || []).find((webhook:any)=>webhook.url === webhookUrl)
@@ -311,20 +354,18 @@ Deno.serve(async (req) => {
         else {
           const created = await paypalRequest(base,token,'/v1/notifications/webhooks','POST',{
             url:webhookUrl,
-            event_types:[
-              'PAYMENT.CAPTURE.COMPLETED',
-              'PAYMENT.CAPTURE.DENIED',
-              'BILLING.SUBSCRIPTION.ACTIVATED',
-              'BILLING.SUBSCRIPTION.CANCELLED',
-              'BILLING.SUBSCRIPTION.SUSPENDED',
-              'BILLING.SUBSCRIPTION.PAYMENT.FAILED',
-              'PAYMENT.SALE.COMPLETED',
-            ].map((name)=>({name})),
+            event_types:requiredWebhookEvents,
           })
           webhookId = String(created.id || '') || null
         }
       }
       if (!webhookId) throw new Error('PayPal did not return a webhook ID. Check the app permissions and try again.')
+      const existingWebhook = await paypalRequest(base,token,`/v1/notifications/webhooks/${encodeURIComponent(webhookId)}`,'GET')
+      if (existingWebhook.url !== webhookUrl) return json({error:'The supplied PayPal webhook ID belongs to a different callback URL.'},400)
+      const currentEvents = new Set((existingWebhook.event_types || []).map((event:any)=>event.name))
+      if (requiredWebhookEvents.some((event)=>!currentEvents.has(event.name))) {
+        await paypalRequest(base,token,`/v1/notifications/webhooks/${encodeURIComponent(webhookId)}`,'PATCH',[{op:'replace',path:'/event_types',value:requiredWebhookEvents}])
+      }
       const {data:existingAccount,error:existingError} = await admin.from('provider_accounts').select('client_secret_vault_id').eq('user_id',user.id).eq('provider','paypal').eq('environment',environment).maybeSingle()
       if (existingError) throw existingError
       const vaultId = await saveProviderSecret(clientSecret, `yenda-pay-paypal-${user.id}-${environment}`, existingAccount?.client_secret_vault_id)

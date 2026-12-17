@@ -186,6 +186,40 @@ async function receivePaypalWebhook(req: Request) {
     if(prior?.processed_at) return json({received:true,duplicate:true})
   }
   const resource = event.resource || {}
+  if (event.event_type === 'PAYMENT.CAPTURE.REVERSED') {
+    const captureId = String(resource.id || '')
+    if (captureId) {
+      const {data:payment} = await admin.from('payments').select('payment_id').eq('user_id',matched.user_id).eq('provider','paypal').eq('environment',matched.environment).eq('provider_capture_id',captureId).maybeSingle()
+      const {error} = await admin.from('payment_issues').upsert({
+        user_id:matched.user_id,provider:'paypal',environment:matched.environment,issue_type:'reversal',provider_case_id:String(event.id),
+        provider_payment_id:captureId,payment_id:payment?.payment_id || null,status:'reversed',
+        reason:String(resource.reason_code || resource.status_details?.reason || 'Provider reversal').slice(0,200),
+        amount:Number(resource.amount?.value || 0) || null,currency:resource.amount?.currency_code || null,
+        provider_updated_at:resource.update_time || event.create_time || null,updated_at:new Date().toISOString()
+      },{onConflict:'provider,environment,provider_case_id'})
+      if(error) throw error
+    }
+  }
+  if (['CUSTOMER.DISPUTE.CREATED','CUSTOMER.DISPUTE.UPDATED','CUSTOMER.DISPUTE.RESOLVED'].includes(event.event_type)) {
+    const disputeId = String(resource.dispute_id || resource.id || '')
+    if (disputeId) {
+      const disputed = resource.disputed_transactions?.[0] || {}
+      const captureId = String(disputed.seller_transaction_id || '')
+      const {data:payment} = captureId ? await admin.from('payments').select('payment_id').eq('user_id',matched.user_id).eq('provider','paypal').eq('environment',matched.environment).eq('provider_capture_id',captureId).maybeSingle() : {data:null}
+      const stage = String(resource.dispute_life_cycle_stage || '')
+      const issueType = ['CHARGEBACK','PRE_ARBITRATION','ARBITRATION'].includes(stage) ? 'chargeback' : 'dispute'
+      const {error} = await admin.from('payment_issues').upsert({
+        user_id:matched.user_id,provider:'paypal',environment:matched.environment,issue_type:issueType,provider_case_id:disputeId,
+        provider_payment_id:captureId || null,payment_id:payment?.payment_id || null,
+        status:event.event_type==='CUSTOMER.DISPUTE.RESOLVED'?'resolved':String(resource.status || 'OPEN').toLowerCase(),
+        lifecycle_stage:stage || null,reason:String(resource.reason || '').slice(0,200),
+        amount:Number(disputed.dispute_amount?.value || 0) || null,currency:disputed.dispute_amount?.currency_code || null,
+        response_due_at:resource.seller_response_due_date || null,provider_updated_at:resource.update_time || event.create_time || null,
+        updated_at:new Date().toISOString()
+      },{onConflict:'provider,environment,provider_case_id'})
+      if(error) throw error
+    }
+  }
   if (event.event_type === 'PAYMENT.CAPTURE.COMPLETED') {
     const orderId = resource.supplementary_data?.related_ids?.order_id || resource.custom_id
     const {data:session} = await admin.from('checkout_sessions').select('id,user_id,environment').eq('provider','paypal').eq('provider_order_id',orderId).maybeSingle()
