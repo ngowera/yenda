@@ -321,7 +321,7 @@ Deno.serve(async (req) => {
       if(Number.isInteger(amount)===false&&(providers||[]).some((row:any)=>row.provider==='paychangu'&&['MWK','USD'].includes(currency))&&!((providers||[]).some((row:any)=>row.provider==='paypal'&&['USD','EUR','GBP'].includes(currency)))) return json({error:'This amount must be a whole number for the connected PayChangu provider.'},400)
       const {data:invoice,error:invoiceError}=await admin.from('invoices').insert({user_id:user.id,customer_name:customerName,customer_email:customerEmail,description,amount,currency,status:'due',due_date:dueDate}).select('id').single()
       if(invoiceError) throw invoiceError
-      const {data:link,error:linkError}=await admin.from('payment_links').insert({user_id:user.id,label:description,amount_mode:'fixed',amount,currency,environment,status:'active',invoice_id:invoice.id}).select('id,slug').single()
+      const {data:link,error:linkError}=await admin.from('payment_links').insert({user_id:user.id,label:description.slice(0,120),amount_mode:'fixed',amount,currency,environment,status:'active',invoice_id:invoice.id}).select('id,slug').single()
       if(linkError) { await admin.from('invoices').delete().eq('id',invoice.id).eq('user_id',user.id); throw linkError }
       const paymentUrl=`https://yendapay.afrisoft.space/${encodeURIComponent(merchantProfile.username)}/${encodeURIComponent(link.slug)}`
       await emitMerchantEvent(user.id,'invoice.created',{invoice_id:invoice.id,customer_email:customerEmail,amount,currency,due_date:dueDate,checkout_url:paymentUrl})
