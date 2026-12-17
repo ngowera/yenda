@@ -1,4 +1,5 @@
 import { admin, corsHeaders, json, paypalAccount, paypalToken, projectUrl, providerAccount, vaultRead } from '../_shared/platform.ts'
+import { emitMerchantEvent } from '../_shared/merchant-webhooks.ts'
 
 function html(title: string, message: string) {
   const safeTitle = title.replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]!))
@@ -47,7 +48,22 @@ async function completeSession(sessionId: string, paypalOrderId: string, ownerId
   }
   const { data: updated, error: updateError } = await admin.from('checkout_sessions').update({status:'completed',customer_name:session.customer_name || null,updated_at:new Date().toISOString()}).eq('id',session.id).select().single()
   if (updateError) throw updateError
-  await emitMerchantEvent(ownerId,'payment.succeeded',{payment_id:existing?.payment_id || null,order_id:paypalOrderId,capture_id:capture.id,amount:value,currency:session.currency,environment})
+  const {data:paymentRecord,error:paymentLookupError}=await admin.from('payments').select('payment_id').eq('provider','paypal').eq('provider_capture_id',capture.id).maybeSingle()
+  if(paymentLookupError) throw paymentLookupError
+  if(session.payment_link_id) {
+    const {data:linked,error:linkError}=await admin.from('payment_links').select('invoice_id').eq('id',session.payment_link_id).maybeSingle()
+    if(linkError) throw linkError
+    if(linked?.invoice_id) {
+      const {data:invoice,error:invoiceError}=await admin.from('invoices').update({status:'paid',paid_at:new Date().toISOString(),payment_id:paymentRecord?.payment_id || null}).eq('id',linked.invoice_id).eq('user_id',ownerId).neq('status','paid').select('id,customer_email,amount,currency').maybeSingle()
+      if(invoiceError) throw invoiceError
+      if(invoice) {
+        const {error:disableError}=await admin.from('payment_links').update({status:'inactive'}).eq('id',session.payment_link_id).eq('user_id',ownerId)
+        if(disableError) throw disableError
+        await emitMerchantEvent(ownerId,'invoice.paid',{invoice_id:invoice.id,payment_id:paymentRecord?.payment_id || null,customer_email:invoice.customer_email,amount:invoice.amount,currency:invoice.currency})
+      }
+    }
+  }
+  await emitMerchantEvent(ownerId,'payment.succeeded',{payment_id:paymentRecord?.payment_id || null,order_id:paypalOrderId,capture_id:capture.id,amount:value,currency:session.currency,environment})
   return updated
 }
 
@@ -68,7 +84,22 @@ async function verifyPaychanguTransaction(session: any) {
     if(error && !String(error.message).includes('duplicate key')) throw error
   }
   await admin.from('checkout_sessions').update({status:'completed',updated_at:new Date().toISOString()}).eq('id',session.id)
-  await emitMerchantEvent(session.user_id,'payment.succeeded',{payment_id:existing?.payment_id || null,transaction_ref:session.provider_order_id,amount:transaction.amount,currency:session.currency,provider:'paychangu',environment:session.environment})
+  const {data:paymentRecord,error:paymentLookupError}=await admin.from('payments').select('payment_id').eq('provider','paychangu').eq('provider_capture_id',reference).maybeSingle()
+  if(paymentLookupError) throw paymentLookupError
+  if(session.payment_link_id) {
+    const {data:linked,error:linkError}=await admin.from('payment_links').select('invoice_id').eq('id',session.payment_link_id).maybeSingle()
+    if(linkError) throw linkError
+    if(linked?.invoice_id) {
+      const {data:invoice,error:invoiceError}=await admin.from('invoices').update({status:'paid',paid_at:new Date().toISOString(),payment_id:paymentRecord?.payment_id || null}).eq('id',linked.invoice_id).eq('user_id',session.user_id).neq('status','paid').select('id,customer_email,amount,currency').maybeSingle()
+      if(invoiceError) throw invoiceError
+      if(invoice) {
+        const {error:disableError}=await admin.from('payment_links').update({status:'inactive'}).eq('id',session.payment_link_id).eq('user_id',session.user_id)
+        if(disableError) throw disableError
+        await emitMerchantEvent(session.user_id,'invoice.paid',{invoice_id:invoice.id,payment_id:paymentRecord?.payment_id || null,customer_email:invoice.customer_email,amount:invoice.amount,currency:invoice.currency})
+      }
+    }
+  }
+  await emitMerchantEvent(session.user_id,'payment.succeeded',{payment_id:paymentRecord?.payment_id || null,transaction_ref:session.provider_order_id,amount:transaction.amount,currency:session.currency,provider:'paychangu',environment:session.environment})
   return transaction
 }
 
@@ -134,32 +165,6 @@ async function receivePaychanguWebhook(req: Request) {
   return json({received:true,duplicate:false})
 }
 
-async function sign(payload: string, secret: string, timestamp: string) {
-  const key = await crypto.subtle.importKey('raw',new TextEncoder().encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign'])
-  const signature = await crypto.subtle.sign('HMAC',key,new TextEncoder().encode(`${timestamp}.${payload}`))
-  return Array.from(new Uint8Array(signature),b=>b.toString(16).padStart(2,'0')).join('')
-}
-
-async function emitMerchantEvent(userId: string, eventType: string, data: Record<string,unknown>) {
-  const eventId = `evt_${crypto.randomUUID().replaceAll('-','')}`
-  const payload = JSON.stringify({id:eventId,type:eventType,created_at:new Date().toISOString(),data})
-  const {data:endpoints,error} = await admin.from('webhook_endpoints').select('id,url,signing_secret_vault_id').eq('user_id',userId).eq('enabled',true)
-  if (error) throw error
-  for (const endpoint of endpoints || []) {
-    const {error:queueError} = await admin.from('webhook_deliveries').insert({endpoint_id:endpoint.id,user_id:userId,event_id:eventId,event_type:eventType,payload:JSON.parse(payload)})
-    if (queueError) continue
-    try {
-      const timestamp = `${Math.floor(Date.now()/1000)}`
-      const secret = await vaultRead(endpoint.signing_secret_vault_id)
-      const signature = await sign(payload,secret,timestamp)
-      const response = await fetch(endpoint.url,{method:'POST',redirect:'error',headers:{'Content-Type':'application/json','X-Yenda-Event':eventType,'X-Yenda-Signature':`t=${timestamp},v1=${signature}`},body:payload,signal:AbortSignal.timeout(8000)})
-      await admin.from('webhook_deliveries').update({attempt_count:1,last_status_code:response.status,last_error:response.ok?null:`HTTP ${response.status}`,delivered_at:response.ok?new Date().toISOString():null,next_attempt_at:new Date(Date.now()+60_000).toISOString()}).eq('endpoint_id',endpoint.id).eq('event_id',eventId)
-    } catch (error) {
-      await admin.from('webhook_deliveries').update({attempt_count:1,last_error:String(error).slice(0,500),next_attempt_at:new Date(Date.now()+60_000).toISOString()}).eq('endpoint_id',endpoint.id).eq('event_id',eventId)
-    }
-  }
-}
-
 async function receivePaypalWebhook(req: Request) {
   const raw = await req.text()
   if (raw.length > 1024*1024) return json({error:'Payload too large'},413)
@@ -198,6 +203,7 @@ async function receivePaypalWebhook(req: Request) {
         provider_updated_at:resource.update_time || event.create_time || null,updated_at:new Date().toISOString()
       },{onConflict:'provider,environment,provider_case_id'})
       if(error) throw error
+      await emitMerchantEvent(matched.user_id,'payment.reversed',{payment_id:payment?.payment_id || null,provider_capture_id:captureId,reason:String(resource.reason_code || resource.status_details?.reason || 'Provider reversal'),environment:matched.environment})
     }
   }
   if (['CUSTOMER.DISPUTE.CREATED','CUSTOMER.DISPUTE.UPDATED','CUSTOMER.DISPUTE.RESOLVED'].includes(event.event_type)) {
@@ -218,12 +224,23 @@ async function receivePaypalWebhook(req: Request) {
         updated_at:new Date().toISOString()
       },{onConflict:'provider,environment,provider_case_id'})
       if(error) throw error
+      await emitMerchantEvent(matched.user_id,'payment.dispute.updated',{payment_id:payment?.payment_id || null,provider_case_id:disputeId,issue_type:issueType,status:event.event_type==='CUSTOMER.DISPUTE.RESOLVED'?'resolved':String(resource.status || 'OPEN').toLowerCase(),lifecycle_stage:stage || null,response_due_at:resource.seller_response_due_date || null,environment:matched.environment})
     }
   }
   if (event.event_type === 'PAYMENT.CAPTURE.COMPLETED') {
     const orderId = resource.supplementary_data?.related_ids?.order_id || resource.custom_id
     const {data:session} = await admin.from('checkout_sessions').select('id,user_id,environment').eq('provider','paypal').eq('provider_order_id',orderId).maybeSingle()
     if (session) await completeSession(session.id,orderId,session.user_id,session.environment)
+  }
+  if (event.event_type === 'PAYMENT.CAPTURE.DENIED') {
+    const orderId=resource.supplementary_data?.related_ids?.order_id || resource.custom_id
+    const {data:session,error:sessionError}=await admin.from('checkout_sessions').select('id,user_id,environment,amount,currency,status').eq('provider','paypal').eq('provider_order_id',orderId).maybeSingle()
+    if(sessionError) throw sessionError
+    if(session && session.status!=='completed') {
+      const {error:updateError}=await admin.from('checkout_sessions').update({status:'failed',updated_at:new Date().toISOString()}).eq('id',session.id)
+      if(updateError) throw updateError
+      await emitMerchantEvent(session.user_id,'payment.failed',{checkout_session_id:session.id,amount:session.amount,currency:session.currency,provider:'paypal',environment:session.environment})
+    }
   }
   if (event.event_type === 'BILLING.SUBSCRIPTION.ACTIVATED') {
     const {data:session} = await admin.from('checkout_sessions').select('*').eq('provider','paypal').eq('provider_order_id',resource.id).maybeSingle()
@@ -232,9 +249,10 @@ async function receivePaypalWebhook(req: Request) {
   if (['BILLING.SUBSCRIPTION.CANCELLED','BILLING.SUBSCRIPTION.SUSPENDED','BILLING.SUBSCRIPTION.PAYMENT.FAILED'].includes(event.event_type)) {
     const subscriptionId = String(resource.id || resource.billing_agreement_id || '')
     const nextStatus = event.event_type.endsWith('PAYMENT.FAILED') ? 'past_due' : 'canceled'
-    const {data:subscription} = await admin.from('subscriptions').select('id,user_id').eq('provider','paypal').eq('provider_subscription_id',subscriptionId).maybeSingle()
-    if(subscription) {
-      await admin.from('subscriptions').update({status:nextStatus}).eq('id',subscription.id)
+    const {data:subscription} = await admin.from('subscriptions').select('id,user_id,status').eq('provider','paypal').eq('provider_subscription_id',subscriptionId).maybeSingle()
+    if(subscription && subscription.status!==nextStatus) {
+      const {error:updateError}=await admin.from('subscriptions').update({status:nextStatus}).eq('id',subscription.id)
+      if(updateError) throw updateError
       await emitMerchantEvent(subscription.user_id,nextStatus==='past_due'?'subscription.payment_failed':'subscription.canceled',{subscription_id:subscriptionId})
     }
   }
@@ -248,6 +266,18 @@ async function receivePaypalWebhook(req: Request) {
         const {data:inserted,error:paymentError} = await admin.from('payments').insert({user_id:session.user_id,customer_name:session.customer_name || 'PayPal subscriber',customer_email:session.customer_email || 'unknown@example.com',amount:Number(resource.amount.total),currency:session.currency,payment_method:'PayPal',status:'succeeded',is_test:session.environment==='test',environment:session.environment,provider:'paypal',provider_order_id:subscriptionId,provider_capture_id:resource.id}).select('payment_id').single()
         if(paymentError && !String(paymentError.message).includes('duplicate key')) throw paymentError
         paymentId = inserted?.payment_id || null
+      }
+      const {data:subscription,error:subscriptionError}=await admin.from('subscriptions').select('id,customer_name,customer_email,product_name,billing_interval').eq('provider','paypal').eq('provider_subscription_id',subscriptionId).eq('user_id',session.user_id).maybeSingle()
+      if(subscriptionError) throw subscriptionError
+      if(subscription && resource.id) {
+        const dueDate=new Date().toISOString().slice(0,10)
+        const {data:invoice,error:invoiceError}=await admin.from('invoices').insert({user_id:session.user_id,customer_name:subscription.customer_name,customer_email:subscription.customer_email,description:`${subscription.product_name} subscription renewal`,amount:Number(resource.amount.total),currency:resource.amount.currency,status:'paid',due_date:dueDate,issued_at:new Date().toISOString(),paid_at:new Date().toISOString(),payment_id:paymentId,provider_payment_id:String(resource.id)}).select('id,amount,currency').maybeSingle()
+        if(invoiceError && invoiceError.code!=='23505') throw invoiceError
+        if(invoice) await emitMerchantEvent(session.user_id,'invoice.paid',{invoice_id:invoice.id,payment_id:paymentId,subscription_id:subscriptionId,amount:invoice.amount,currency:invoice.currency})
+        const next=new Date()
+        if(subscription.billing_interval==='monthly') next.setUTCMonth(next.getUTCMonth()+1)
+        else next.setUTCFullYear(next.getUTCFullYear()+1)
+        await admin.from('subscriptions').update({next_invoice_at:next.toISOString().slice(0,10)}).eq('id',subscription.id).eq('user_id',session.user_id)
       }
       await emitMerchantEvent(session.user_id,'subscription.payment_succeeded',{subscription_id:subscriptionId,payment_id:paymentId,provider_sale_id:resource.id,amount:resource.amount?.total,currency:resource.amount?.currency,environment:session.environment})
     }
