@@ -38,6 +38,17 @@ function money(value, currency = "USD") {
   return new Intl.NumberFormat("en-US", { style: "currency", currency }).format(value);
 }
 
+const supportedCurrencies = [["MWK", "Malawi Kwacha"], ["USD", "US Dollar"], ["EUR", "Euro"], ["GBP", "British Pound"]];
+
+function merchantAcceptedCurrencies() {
+  const saved = currentUser?.user_metadata?.yenda_pay_settings?.accepted_currencies;
+  return Array.isArray(saved) ? saved.filter((code) => supportedCurrencies.some(([supported]) => supported === code)) : supportedCurrencies.map(([code]) => code);
+}
+
+function currencyOptions(selectedCurrencies = merchantAcceptedCurrencies(), selected = "MWK") {
+  return supportedCurrencies.filter(([code]) => selectedCurrencies.includes(code)).map(([code, label]) => `<option value="${code}"${code === selected ? " selected" : ""}>${code} — ${label}</option>`).join("");
+}
+
 function escapeHtml(value = "") {
   return String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 }
@@ -81,6 +92,7 @@ function setSignedIn(user) {
 }
 
 function openModal() {
+  modal.querySelector('select[name="currency"]').innerHTML = currencyOptions();
   modal.hidden = false;
   document.body.style.overflow = "hidden";
   modal.querySelector('input[name="customer"]').focus();
@@ -229,10 +241,12 @@ const viewDetails = {
   products: ["Products", "Sample catalog items stored in Supabase."],
   connectors: ["Connectors", "Link the services you use to receive payments and manage your records."],
   developers: ["Developers", "Register apps, issue API credentials, and configure signed webhooks."],
-  settings: ["Settings", "Update your business profile and saved account preferences."],
+  settings: ["Settings", "Manage your business profile, accepted currencies, help, and launch readiness."],
+  help: ["Help & launch readiness", "Practical guidance and a live checklist for your Yenda Pay workspace."],
 };
 
 function setView(view) {
+  if (view === "help") view = "settings";
   if (!viewDetails[view]) return;
   activeView = view;
   const isOverview = view === "overview";
@@ -250,6 +264,7 @@ function setView(view) {
 
 function renderExtraView() {
   const root = document.querySelector("#extraView");
+  const acceptedCurrencies = merchantAcceptedCurrencies();
   const [title, subtitle] = viewDetails[activeView];
   const heading = `<div class="section-heading page-section-heading"><div><p class="eyebrow">WORKSPACE</p><h2>${escapeHtml(title)}</h2><p>${escapeHtml(subtitle)}</p></div></div>`;
   const table = (headers, body) => `<div class="table-scroll"><table class="data-table"><thead><tr>${headers.map((h) => `<th>${escapeHtml(h)}</th>`).join("")}</tr></thead><tbody>${body || `<tr><td colspan="${headers.length}" class="empty-row">No records yet.</td></tr>`}</tbody></table></div>`;
@@ -275,17 +290,18 @@ function renderExtraView() {
     content = table(["CUSTOMER", "EMAIL", "PAYMENTS", "INVOICE TOTAL"], rows);
   } else if (activeView === "products") {
     const rows = workspaceData.products.map((p) => `<tr><td><strong>${escapeHtml(p.name)}</strong><span class="cell-sub">${escapeHtml(p.description)}</span></td><td>${escapeHtml(p.platform_type || "website")}</td><td>${escapeHtml(p.billing_type.replace("_", " "))}</td><td>${money(Number(p.price), p.currency)}</td><td><span class="status ${p.active ? "succeeded" : "failed"}">${p.active ? "Active" : "Inactive"}</span></td></tr>`).join("");
-    content = `<form id="productForm" class="resource-form"><strong>Add a catalog product</strong><div class="resource-form-fields"><label>Name<input name="name" required maxlength="120" placeholder="Product name" /></label><label>Price<input name="price" type="number" min="0.01" max="1000000" step="0.01" required placeholder="0.00" /></label><label>Currency<select name="currency"><option>USD</option><option>EUR</option><option>GBP</option><option>MWK</option></select></label><label>Type<select name="billing_type"><option value="one_time">One time</option><option value="recurring">Recurring</option></select></label><label>Platform<select name="platform_type"><option value="website">Website</option><option value="android">Android app</option><option value="ios">iOS app</option><option value="react_native">React Native</option><option value="desktop">Desktop app</option><option value="api">API / backend</option><option value="other">Other</option></select></label></div><label>Description<input name="description" maxlength="500" placeholder="Short description" /></label><button class="button button-primary" type="submit">Save product</button><p class="developer-note">For integration credentials, register an app in Developers. Catalog products and apps are separate records.</p></form>${table(["PRODUCT", "PLATFORM", "BILLING", "PRICE", "STATUS"], rows)}`;
+    content = `<form id="productForm" class="resource-form"><strong>Add a catalog product</strong><div class="resource-form-fields"><label>Name<input name="name" required maxlength="120" placeholder="Product name" /></label><label>Price<input name="price" type="number" min="0.01" max="1000000" step="0.01" required placeholder="0.00" /></label><label>Currency<select name="currency">${currencyOptions()}</select></label><label>Type<select name="billing_type"><option value="one_time">One time</option><option value="recurring">Recurring</option></select></label><label>Platform<select name="platform_type"><option value="website">Website</option><option value="android">Android app</option><option value="ios">iOS app</option><option value="react_native">React Native</option><option value="desktop">Desktop app</option><option value="api">API / backend</option><option value="other">Other</option></select></label></div><label>Description<input name="description" maxlength="500" placeholder="Short description" /></label><button class="button button-primary" type="submit">Save product</button><p class="developer-note">For integration credentials, register an app in Developers. Catalog products and apps are separate records.</p></form>${table(["PRODUCT", "PLATFORM", "BILLING", "PRICE", "STATUS"], rows)}`;
   } else if (activeView === "payment-links") {
     const rows = workspaceData.payment_links.map((link) => {
       const url = checkoutUrl(link.slug);
       const active = link.status === "active";
       const product = workspaceData.products.find((item) => item.id === link.product_id);
       const amountLabel = link.amount_mode === "customer" ? "Payer enters amount" : `${money(Number(link.amount), link.currency)}${link.billing_interval ? ` / ${link.billing_interval==='monthly'?'month':'year'}` : ''}`;
-      return `<article class="link-row"><div class="link-main"><strong>${escapeHtml(link.label)}</strong>${product ? `<span class="cell-sub">Product: ${escapeHtml(product.name)}</span>` : ""}<span class="link-url">${escapeHtml(url)}</span></div><strong class="link-amount">${escapeHtml(amountLabel)}</strong><span class="key-chip">${link.environment === "live" ? "Live" : "Sandbox"}</span><span class="status ${active ? "succeeded" : "failed"}">${active ? "Active" : "Off"}</span><div class="link-actions"><button class="small-action" data-action="copy-link" data-slug="${escapeHtml(link.slug)}">Copy</button><button class="small-action" data-action="toggle-link" data-id="${escapeHtml(link.id)}" data-status="${active ? "active" : "inactive"}">${active ? "Turn off" : "Turn on"}</button></div></article>`;
+      return `<article class="link-row"><div class="link-main"><strong>${escapeHtml(link.label)}</strong>${product ? `<span class="cell-sub">Product: ${escapeHtml(product.name)}</span>` : ""}<span class="link-url">${escapeHtml(url)}</span></div><strong class="link-amount">${escapeHtml(amountLabel)}</strong><span class="key-chip">${link.environment === "live" ? "Live" : "Sandbox"}</span><span class="status ${active ? "succeeded" : "failed"}">${active ? "Active" : "Off"}</span><div class="link-actions"><button class="small-action" data-action="copy-link" data-slug="${escapeHtml(link.slug)}">Copy</button><button class="small-action" data-action="show-payment-qr" data-url="${escapeHtml(url)}" data-label="${escapeHtml(link.label)}">QR code</button><button class="small-action" data-action="toggle-link" data-id="${escapeHtml(link.id)}" data-status="${active ? "active" : "inactive"}">${active ? "Turn off" : "Turn on"}</button></div></article>`;
     }).join("");
-    const productOptions = workspaceData.products.filter((product) => product.active).map((product) => `<option value="${escapeHtml(product.id)}">${escapeHtml(product.name)} · ${money(Number(product.price), product.currency)}</option>`).join("");
-    content = `<form id="paymentLinkForm" class="link-create-card"><label>Product (optional)<select name="product_id"><option value="">Custom payment</option>${productOptions}</select></label><label>What is it for?<input name="label" required maxlength="120" placeholder="e.g. Website design" /></label><label>Amount type<select name="amount_mode"><option value="fixed">Fixed amount</option><option value="customer">Payer enters amount</option></select></label><label class="fixed-amount-field">Fixed amount<input name="amount" type="number" min="0.01" max="1000000" step="0.01" required placeholder="5000" /></label><label>Currency<select name="currency"><option value="MWK">MWK — Malawi Kwacha</option><option value="USD">USD — US Dollar</option><option value="EUR">EUR — Euro</option><option value="GBP">GBP — British Pound</option></select></label><label>Billing<select name="billing_interval"><option value="">One-time</option><option value="monthly">Monthly subscription</option><option value="yearly">Yearly subscription</option></select></label><button class="button button-primary" type="submit">Create link</button><p class="link-form-message">${workspaceData.merchant_profile?.username ? `Payment page: https://yendapay.afrisoft.space/${escapeHtml(workspaceData.merchant_profile.username)}. Links use that domain plus your username and a unique link path.` : "First set your unique payment page username in Settings. Your page will use yendapay.afrisoft.space/username."}</p></form><div class="link-list">${rows || `<div class="empty-row">No links yet. Create a checkout link to get started.</div>`}</div><p class="security-note">Customers enter payer-set amounts on hosted checkout. Payment status is verified server-side before appearing in your payment records.</p>`;
+    const productOptions = workspaceData.products.filter((product) => product.active && acceptedCurrencies.includes(product.currency)).map((product) => `<option value="${escapeHtml(product.id)}">${escapeHtml(product.name)} · ${money(Number(product.price), product.currency)}</option>`).join("");
+    const merchantPage = workspaceData.merchant_profile?.username ? `https://yendapay.afrisoft.space/${encodeURIComponent(workspaceData.merchant_profile.username)}` : "";
+    content = `<form id="paymentLinkForm" class="link-create-card"><label>Product (optional)<select name="product_id"><option value="">Custom payment</option>${productOptions}</select></label><label>What is it for?<input name="label" required maxlength="120" placeholder="e.g. Website design" /></label><label>Amount type<select name="amount_mode"><option value="fixed">Fixed amount</option><option value="customer">Payer enters amount</option></select></label><label class="fixed-amount-field">Fixed amount<input name="amount" type="number" min="0.01" max="1000000" step="0.01" required placeholder="5000" /></label><label>Currency<select name="currency">${currencyOptions(acceptedCurrencies)}</select></label><label>Billing<select name="billing_interval"><option value="">One-time</option><option value="monthly">Monthly subscription</option><option value="yearly">Yearly subscription</option></select></label><button class="button button-primary" type="submit">Create link</button><p class="link-form-message">${workspaceData.merchant_profile?.username ? `Payment page: https://yendapay.afrisoft.space/${escapeHtml(workspaceData.merchant_profile.username)}. Links use that domain plus your username and a unique link path.` : "First set your unique payment page username in Settings. Your page will use yendapay.afrisoft.space/username."}</p></form>${merchantPage ? `<section class="settings-panel merchant-qr-panel"><div><h3>Share your payment page</h3><p class="developer-note">Customers can scan this QR to see your active payment links.</p></div><button class="button button-secondary" data-action="show-payment-qr" data-url="${escapeHtml(merchantPage)}" data-label="${escapeHtml(workspaceData.merchant_profile.business_name || workspaceData.merchant_profile.username)}">Show payment page QR</button></section>` : ""}<div class="link-list">${rows || `<div class="empty-row">No links yet. Create a checkout link to get started.</div>`}</div><p class="security-note">Customers enter payer-set amounts on hosted checkout. Payment status is verified server-side before appearing in your payment records.</p>`;
   } else if (activeView === "connectors") {
     const connectorCard = (provider, label, description) => {
       const test = providerState.providers.find((item) => item.provider === provider && item.environment === "test");
@@ -332,11 +348,23 @@ Use the returned checkout_url in your app. Keep sk_yenda_… on your server only
   } else if (activeView === "settings") {
     const settings = currentUser?.user_metadata?.yenda_pay_settings || {};
     const toggles = { email: true, sms: false, ...(settings.notifications || {}) };
+    const currencyChecks = supportedCurrencies.map(([code, label]) => `<label class="currency-choice"><input type="checkbox" name="accepted_currencies" value="${code}" ${acceptedCurrencies.includes(code) ? "checked" : ""}><span><strong>${code}</strong><small>${label}</small></span></label>`).join("");
+    const liveConnected = providerState.providers.some((item) => item.environment === "live");
+    const livePayments = payments.filter((item) => item.environment === "live" && item.status === "succeeded" && item.provider);
+    const webhookReady = workspaceData.webhook_endpoints.some((item) => item.enabled);
+    const supportEmail = String(settings.support_email || "").trim();
+    const readiness = [
+      ["Live provider", liveConnected, liveConnected ? "A Live provider credential is connected." : "Connect and verify an approved Live provider in Connectors."],
+      ["Live collection", livePayments.length > 0, livePayments.length ? `${livePayments.length} provider-confirmed Live payment${livePayments.length === 1 ? "" : "s"} recorded.` : "No provider-confirmed Live payment is recorded yet. A sandbox payment does not count."],
+      ["Merchant webhook", webhookReady, webhookReady ? "At least one merchant webhook endpoint is enabled." : "Add and test an HTTPS endpoint in Developers if your integration needs payment events."],
+      ["Support contact", Boolean(supportEmail), supportEmail ? `Workspace support email: ${escapeHtml(supportEmail)}` : "Add the support inbox your customers can reach here in Settings."],
+    ].map(([label, ready, detail]) => `<article class="readiness-item"><span class="status ${ready ? "succeeded" : "processing"}">${ready ? "Ready" : "Needs setup"}</span><div><strong>${label}</strong><p>${detail}</p></div></article>`).join("");
+    const helpSettings = `<section class="settings-panel launch-panel"><h3>Launch readiness</h3><p class="developer-note">These checks use this signed-in workspace's provider connections and payment records. Live collection requires a provider-confirmed Live payment.</p><div class="readiness-list">${readiness}</div><div class="launch-links"><a class="button button-secondary" href="#connectors" data-view="connectors">Open Connectors</a><a class="button button-secondary" href="#developers" data-view="developers">Open Developers</a></div></section><section class="settings-panel help-panel"><h3>Help center</h3><details><summary>How do I safely test checkout?</summary><p>Keep the dashboard in Sandbox and use your provider's sandbox credentials and test accounts. Sandbox payments do not move real money.</p></details><details><summary>What does Live mode do?</summary><p>Live mode sends customers to your provider's production checkout and can charge real money. Verify Live credentials before creating a Live link.</p></details><details><summary>Where do collected funds go?</summary><p>Funds settle under the connected provider's merchant agreement and schedule. Yenda Pay does not currently hold merchant funds or initiate payouts.</p></details><details><summary>How do I receive payment events?</summary><p>Register an HTTPS endpoint in Developers, store its signing secret on your server, and use Send test to verify delivery. Never put a webhook signing secret in browser or mobile code.</p></details><details><summary>How can customers contact my business?</summary><p>Set your business support email and phone in the profile above so buyers can reach you.</p></details></section>`;
     const options = [
       ["email", "Email receipt preference", "Preference saved only; receipt delivery is not configured."],
       ["sms", "SMS alert preference", "Preference saved only; SMS delivery is not configured."],
     ].map(([key, label, description]) => `<div class="settings-toggle-row"><div><strong>${label}</strong><span>${description}</span></div><button class="settings-switch ${toggles[key] ? "on" : ""}" type="button" data-action="setting-toggle" data-key="${key}" aria-pressed="${Boolean(toggles[key])}" aria-label="${label}">${toggles[key] ? "On" : "Off"}</button></div>`).join("");
-    content = `<form id="settingsForm" class="settings-screen"><section class="settings-panel"><h3>Business profile</h3><div class="settings-fields"><label>Business name<input name="business_name" value="${escapeHtml(settings.business_name || "")}" placeholder="Your business name" maxlength="120" /></label><label>Payment page username<input name="username" value="${escapeHtml(workspaceData.merchant_profile?.username || "")}" placeholder="your-business" pattern="[a-z0-9][a-z0-9-]{2,29}" maxlength="30" required /><span class="field-hint">Your public page: https://yendapay.afrisoft.space/<span data-username-preview>${escapeHtml(workspaceData.merchant_profile?.username || "your-business")}</span></span></label><label>Support email<input name="support_email" type="email" value="${escapeHtml(settings.support_email || "")}" placeholder="you@example.com" maxlength="254" /></label><label>Phone<input name="phone" type="tel" value="${escapeHtml(settings.phone || "")}" placeholder="+265" maxlength="32" /></label><label>Currency<input value="MWK" readonly aria-label="Currency (fixed)" /></label></div></section><section class="settings-panel"><h3>Payouts</h3><p class="developer-note">Payout setup is unavailable until a payment provider and server-side payout integration are configured. No account or phone details are collected here.</p></section><section class="settings-panel"><h3>Notification preferences</h3><div class="settings-toggle-list">${options}</div></section><div class="settings-save-row"><button class="button button-primary" type="submit">Save changes</button><span id="settingsSaveMessage" role="status"></span></div><p class="settings-demo-note">Your public payment page lists active links. Each link opens hosted checkout using the provider you connected.</p></form><section class="settings-panel settings-account-panel"><h3>Account profile</h3><p class="developer-note">Signed in as ${escapeHtml(currentUser?.email || "")}</p><form id="profileForm" class="account-profile-form"><label>Display name<input name="full_name" value="${escapeHtml(currentUser?.user_metadata?.full_name || "")}" maxlength="100" /></label><button class="button button-secondary" type="submit">Save display name</button></form></section>`;
+    content = `<form id="settingsForm" class="settings-screen"><section class="settings-panel"><h3>Business profile</h3><div class="settings-fields"><label>Business name<input name="business_name" value="${escapeHtml(settings.business_name || "")}" placeholder="Your business name" maxlength="120" /></label><label>Payment page username<input name="username" value="${escapeHtml(workspaceData.merchant_profile?.username || "")}" placeholder="your-business" pattern="[a-z0-9][a-z0-9-]{2,29}" maxlength="30" required /><span class="field-hint">Your public page: https://yendapay.afrisoft.space/<span data-username-preview>${escapeHtml(workspaceData.merchant_profile?.username || "your-business")}</span></span></label><label>Support email<input name="support_email" type="email" value="${escapeHtml(settings.support_email || "")}" placeholder="you@example.com" maxlength="254" /></label><label>Phone<input name="phone" type="tel" value="${escapeHtml(settings.phone || "")}" placeholder="+265" maxlength="32" /></label></div></section><section class="settings-panel"><h3>Accepted currencies</h3><p class="developer-note">Choose the currencies available for payment links and API checkout. Disabling a currency also pauses existing links in that currency. Provider availability still depends on the selected mode and the currency each provider supports.</p><div class="currency-choice-grid">${currencyChecks}</div></section><section class="settings-panel"><h3>Payouts</h3><p class="developer-note">Payout setup is unavailable until a provider offers a server-side payout integration. No account or phone details are collected here. Check your provider dashboard for settlement.</p></section><section class="settings-panel"><h3>Notification preferences</h3><div class="settings-toggle-list">${options}</div></section><div class="settings-save-row"><button class="button button-primary" type="submit">Save changes</button><span id="settingsSaveMessage" role="status"></span></div><p class="settings-demo-note">Your public payment page lists active links. Each link opens hosted checkout using the provider you connected.</p></form><section class="settings-panel settings-account-panel"><h3>Account profile</h3><p class="developer-note">Signed in as ${escapeHtml(currentUser?.email || "")}</p><form id="profileForm" class="account-profile-form"><label>Display name<input name="full_name" value="${escapeHtml(currentUser?.user_metadata?.full_name || "")}" maxlength="100" /></label><button class="button button-secondary" type="submit">Save display name</button></form></section>${helpSettings}`;
   }
   root.innerHTML = `${heading}<div class="resource-content">${content}</div>`;
   const paymentLinkForm = root.querySelector("#paymentLinkForm");
@@ -644,11 +672,14 @@ document.querySelector("#extraView").addEventListener("submit", async (event) =>
       showToast("Webhook endpoint added. Copy the signing secret now.", true);
     } else if (form.id === "settingsForm") {
       const notifications = Object.fromEntries([...form.querySelectorAll(".settings-switch")].map((toggle) => [toggle.dataset.key, toggle.getAttribute("aria-pressed") === "true"]));
+      const accepted_currencies = [...form.querySelectorAll('input[name="accepted_currencies"]:checked')].map((item) => item.value);
+      if (!accepted_currencies.length) throw new Error("Select at least one accepted currency.");
       const settings = {
         ...currentUser.user_metadata?.yenda_pay_settings,
         business_name: String(values.get("business_name") || "").trim(),
         support_email: String(values.get("support_email") || "").trim(),
         phone: String(values.get("phone") || "").trim(),
+        accepted_currencies,
         notifications,
       };
       const { data: profileResult, error: profileError } = await supabase.functions.invoke("merchant-api", { body:{action:"save-merchant-profile",username:String(values.get("username")||""),business_name:settings.business_name} });
@@ -705,7 +736,44 @@ document.querySelector("#extraView").addEventListener("click", async (event) => 
   const button = event.target.closest("[data-action]");
   if (!button) return;
   try {
-    if (button.dataset.action === "copy-link") {
+    if (button.dataset.action === "show-payment-qr") {
+      const url = button.dataset.url;
+      if (!url || !/^https:\/\//i.test(url)) throw new Error("This payment QR link is not valid.");
+      const qrModule = await import("https://esm.sh/qrcode@1.5.4");
+      const qr = qrModule.default || qrModule;
+      const imageUrl = await qr.toDataURL(url, { errorCorrectionLevel: "M", margin: 2, width: 400, color: { dark: "#112b49", light: "#ffffff" } });
+      const label = button.dataset.label || "Yenda Pay payment";
+      const fileName = `yenda-pay-${label.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 40) || "payment"}-qr.png`;
+      const dialog = document.createElement("dialog");
+      dialog.className = "qr-dialog";
+      dialog.innerHTML = `<form method="dialog"><button class="qr-close" aria-label="Close">×</button></form><h2>${escapeHtml(label)} QR code</h2><p>Share this image so customers can scan it and open your Yenda Pay page.</p><img class="qr-image" src="${imageUrl}" alt="QR code for ${escapeHtml(label)}"><div class="qr-dialog-actions"><a class="button button-primary" href="${imageUrl}" download="${escapeHtml(fileName)}">Download QR image</a><button type="button" class="button button-secondary" data-qr-copy>Copy QR image</button><button type="button" class="button button-secondary" data-qr-share>Share QR image</button></div><small>Payment details are completed securely on Yenda Pay checkout.</small>`;
+      document.body.append(dialog);
+      dialog.addEventListener("close", () => dialog.remove(), { once: true });
+      dialog.showModal();
+      const shareButton = dialog.querySelector("[data-qr-share]");
+      if (!navigator.share || !navigator.canShare) shareButton.hidden = true;
+      const copyButton = dialog.querySelector("[data-qr-copy]");
+      if (!navigator.clipboard?.write || !window.ClipboardItem) copyButton.hidden = true;
+      copyButton.addEventListener("click", async () => {
+        try {
+          const blob = await (await fetch(imageUrl)).blob();
+          await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+          showToast("QR image copied. Paste it into your message.", true);
+        } catch {
+          showToast("Could not copy the image. Download it to attach to your message.");
+        }
+      });
+      shareButton.addEventListener("click", async () => {
+        try {
+          const blob = await (await fetch(imageUrl)).blob();
+          const file = new File([blob], fileName, { type: "image/png" });
+          if (!navigator.canShare({ files: [file] })) return showToast("Download the QR image, then attach it in your messaging app.");
+          await navigator.share({ files: [file], title: `${label} · Yenda Pay`, text: "Scan to pay securely with Yenda Pay." });
+        } catch (error) {
+          if (error?.name !== "AbortError") showToast("Sharing was unavailable. Download the QR image instead.");
+        }
+      });
+    } else if (button.dataset.action === "copy-link") {
       await navigator.clipboard.writeText(checkoutUrl(button.dataset.slug));
       showToast("Hosted checkout URL copied", true);
     } else if (button.dataset.action === "connector-filter") {

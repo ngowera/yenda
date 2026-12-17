@@ -224,6 +224,14 @@ async function receivePaypalWebhook(req: Request) {
 
 const publicSite = (Deno.env.get('YENDA_PUBLIC_URL') || 'https://yendapay.afrisoft.space').replace(/\/$/,'')
 const apiSite = (Deno.env.get('YENDA_API_URL') || projectUrl).replace(/\/$/,'')
+const supportedCurrencies = ['MWK','USD','EUR','GBP']
+
+async function acceptedCurrenciesFor(userId: string) {
+  const {data,error} = await admin.auth.admin.getUserById(userId)
+  if(error) throw error
+  const saved = data.user?.user_metadata?.yenda_pay_settings?.accepted_currencies
+  return Array.isArray(saved) ? saved.filter((currency: unknown): currency is string => typeof currency === 'string' && supportedCurrencies.includes(currency)) : supportedCurrencies
+}
 
 Deno.serve(async (req) => {
   if (req.method === 'OPTIONS') return new Response('ok',{headers:corsHeaders})
@@ -244,10 +252,12 @@ Deno.serve(async (req) => {
     if (!slug) {
       const {data:links,error:linksError} = await admin.from('payment_links').select('slug,label,amount_mode,amount,currency,environment,billing_interval').eq('user_id',profile.user_id).eq('status','active').order('created_at',{ascending:false})
       if (linksError) return json({error:'Could not load this payment page. Please try again.'},500,{'Cache-Control':'no-store'})
-      return json({merchant:{username:profile.username,business_name:profile.business_name},links:links||[]},200,{'Cache-Control':'no-store'})
+      const accepted = await acceptedCurrenciesFor(profile.user_id)
+      return json({merchant:{username:profile.username,business_name:profile.business_name},links:(links||[]).filter((item:any)=>accepted.includes(item.currency))},200,{'Cache-Control':'no-store'})
     }
     const {data:link,error:linkError} = await admin.from('payment_links').select('id,user_id,label,amount_mode,amount,currency,environment,status,billing_interval').eq('slug',slug).maybeSingle()
     if (linkError || !link || link.status !== 'active' || link.user_id !== profile.user_id) return json({error:'This payment link is unavailable.'},404,{'Cache-Control':'no-store'})
+    if(!(await acceptedCurrenciesFor(link.user_id)).includes(link.currency)) return json({error:'This seller is not currently accepting this currency.'},409,{'Cache-Control':'no-store'})
     const {data:accounts,error:accountsError} = await admin.from('provider_accounts').select('provider').eq('user_id',link.user_id).eq('environment',link.environment)
     if (accountsError) return json({error:'Could not load the available payment methods. Please try again.'},500,{'Cache-Control':'no-store'})
     const providers = [...new Set((accounts||[]).map((account:any)=>account.provider))].filter((provider)=>provider==='paypal'&&['USD','EUR','GBP'].includes(link.currency)||provider==='paychangu'&&['USD','MWK'].includes(link.currency))
@@ -313,6 +323,7 @@ Deno.serve(async (req) => {
       const {data:link,error} = await admin.from('payment_links').select('id,user_id,label,amount_mode,amount,currency,environment,status,billing_interval,provider_plan_id').eq('slug',slug).maybeSingle()
       if (error) throw error
       if (!link || link.status !== 'active') return checkoutFailure('This payment link is unavailable.',404)
+      if(!(await acceptedCurrenciesFor(link.user_id)).includes(link.currency)) return checkoutFailure('This seller is not currently accepting this currency.',409)
       const amount = link.amount_mode === 'customer' ? Number(input.amount) : Number(link.amount)
       if (!Number.isFinite(amount) || amount <= 0 || amount > 1000000 || Math.abs(amount * 100 - Math.round(amount * 100)) >= 1e-7) return checkoutFailure('Enter an amount greater than zero, up to two decimal places, and no more than 1,000,000.')
       const provider = link.billing_interval ? 'paypal' : String(input.provider || '')

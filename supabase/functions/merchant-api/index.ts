@@ -1,5 +1,14 @@
 import { admin, apiSecret, json, paypalAccount, paypalToken, projectUrl, sha256, signedInUser, vaultStore } from '../_shared/platform.ts'
 
+const supportedCurrencies = ['MWK','USD','EUR','GBP']
+
+async function acceptedCurrenciesFor(userId: string) {
+  const {data,error} = await admin.auth.admin.getUserById(userId)
+  if(error) throw error
+  const saved = data.user?.user_metadata?.yenda_pay_settings?.accepted_currencies
+  return Array.isArray(saved) ? saved.filter((currency: unknown): currency is string => typeof currency === 'string' && supportedCurrencies.includes(currency)) : supportedCurrencies
+}
+
 async function saveProviderSecret(secret: string, name: string, existingId?: string | null) {
   if (!existingId) return await vaultStore(secret, name)
   const { error } = await admin.rpc('yenda_update_secret', { p_id: existingId, p_secret: secret, p_name: name })
@@ -79,6 +88,7 @@ Deno.serve(async (req) => {
       const amount = amountMode === 'customer' ? null : Number(product?.price ?? body.amount)
       const currency = String(product?.currency || body.currency || 'USD')
       if((amountMode === 'fixed' && !isValidAmount(Number(amount)))||!['USD','EUR','GBP','MWK'].includes(currency)) return json({error:'Invalid amount or currency. Use no more than two decimal places.'},400)
+      if(!(await acceptedCurrenciesFor(key.user_id)).includes(currency)) return json({error:`${currency} is disabled in your Settings. Enable it under Accepted currencies before creating this payment link.`},409)
       const requestedEnvironment = body.environment
       if (requestedEnvironment !== undefined && !['test','live'].includes(requestedEnvironment)) return json({error:'Environment must be test or live.'},400)
       const environment = key.environment === 'both'
@@ -240,6 +250,7 @@ Deno.serve(async (req) => {
       const currency = String(product?.currency || body.currency || 'USD')
       const environment = body.environment === 'live' ? 'live' : 'test'
       if ((amountMode === 'fixed' && !isValidAmount(Number(amount))) || !['USD','EUR','GBP','MWK'].includes(currency)) return json({ error: 'Invalid amount or currency. Use no more than two decimal places.' }, 400)
+      if(!(await acceptedCurrenciesFor(user.id)).includes(currency)) return json({error:`${currency} is disabled in your Settings. Enable it under Accepted currencies before creating this payment link.`},409)
       const {data:merchantProfile} = await admin.from('merchant_profiles').select('username').eq('user_id',user.id).maybeSingle()
       const {data:available,error:availableError}=await admin.from('provider_accounts').select('provider').eq('user_id',user.id).eq('environment',environment).limit(1)
       if(availableError) throw availableError
