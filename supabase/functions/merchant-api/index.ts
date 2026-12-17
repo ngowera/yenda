@@ -168,17 +168,22 @@ Deno.serve(async (req) => {
       for (let page = 0; page < 5; page++) {
         const batch = await paypalRequest(base,token,`/v1/customer/disputes${nextQuery}`,'GET')
         for (const item of batch.items || []) {
-          const disputed = item.disputed_transactions?.[0] || {}
+          const disputeId = String(item.dispute_id || '')
+          if (!disputeId) continue
+          const needsResponse = ['OPEN','WAITING_FOR_SELLER_RESPONSE','UNDER_REVIEW'].includes(String(item.status || '').toUpperCase())
+          const detail = needsResponse ? await paypalRequest(base,token,`/v1/customer/disputes/${encodeURIComponent(disputeId)}`,'GET') : item
+          const disputed = detail.disputed_transactions?.[0] || {}
           const providerPaymentId = String(disputed.seller_transaction_id || '')
           const {data:payment} = providerPaymentId ? await admin.from('payments').select('payment_id').eq('user_id',user.id).eq('provider','paypal').eq('environment',environment).eq('provider_capture_id',providerPaymentId).maybeSingle() : {data:null}
-          const stage = String(item.dispute_life_cycle_stage || '')
+          const stage = String(detail.dispute_life_cycle_stage || item.dispute_life_cycle_stage || '')
           const issueType = ['CHARGEBACK','PRE_ARBITRATION','ARBITRATION'].includes(stage) ? 'chargeback' : 'dispute'
+          const disputeAmount = detail.dispute_amount || item.dispute_amount || {}
           const {error} = await admin.from('payment_issues').upsert({
-            user_id:user.id,provider:'paypal',environment,issue_type:issueType,provider_case_id:String(item.dispute_id),
-            provider_payment_id:providerPaymentId || null,payment_id:payment?.payment_id || null,status:String(item.status || 'OPEN').toLowerCase(),
-            lifecycle_stage:stage || null,reason:String(item.reason || '').slice(0,200),amount:Number(disputed.dispute_amount?.value || 0) || null,
-            currency:disputed.dispute_amount?.currency_code || null,response_due_at:item.seller_response_due_date || null,
-            provider_updated_at:item.update_time || null,updated_at:new Date().toISOString()
+            user_id:user.id,provider:'paypal',environment,issue_type:issueType,provider_case_id:disputeId,
+            provider_payment_id:providerPaymentId || null,payment_id:payment?.payment_id || null,status:String(detail.status || item.status || 'OPEN').toLowerCase(),
+            lifecycle_stage:stage || null,reason:String(detail.reason || item.reason || '').slice(0,200),amount:Number(disputeAmount.value || 0) || null,
+            currency:disputeAmount.currency_code || null,response_due_at:detail.seller_response_due_date || null,
+            provider_updated_at:detail.update_time || item.update_time || null,updated_at:new Date().toISOString()
           },{onConflict:'provider,environment,provider_case_id'})
           if(error) throw error
           synced++
