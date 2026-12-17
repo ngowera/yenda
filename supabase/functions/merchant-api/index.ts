@@ -1,4 +1,5 @@
-import { admin, apiSecret, json, paypalAccount, paypalToken, projectUrl, sha256, signedInUser, vaultStore } from '../_shared/platform.ts'
+import { admin, apiSecret, json, paypalAccount, paypalToken, projectUrl, sha256, signedInUser, vaultRead, vaultStore } from '../_shared/platform.ts'
+import { emitMerchantEvent } from '../_shared/merchant-webhooks.ts'
 
 async function saveProviderSecret(secret: string, name: string, existingId?: string | null) {
   if (!existingId) return await vaultStore(secret, name)
@@ -157,6 +158,7 @@ Deno.serve(async (req) => {
       const status = providerStatus === 'COMPLETED' ? 'completed' : ['FAILED','CANCELLED'].includes(providerStatus) ? 'failed' : 'pending'
       const {error:settleError} = await admin.rpc('yenda_settle_payment_refund',{p_refund_id:refund.id,p_provider_refund_id:String(result.id||refund.provider_refund_id||''),p_status:status,p_failure_reason:status==='failed'?'PayPal declined the refund.':null})
       if (settleError) throw settleError
+      if(status==='completed'||status==='failed') await emitMerchantEvent(user.id,status==='completed'?'refund.completed':'refund.failed',{refund_id:refund.id,payment_id:paymentId,provider_refund_id:result.id||refund.provider_refund_id,amount:refund.amount,currency:refund.currency})
       return json({refund:{...refund,provider_refund_id:result.id||refund.provider_refund_id,status},message:status==='completed'?'Refund completed by PayPal.':status==='pending'?'PayPal accepted the refund request; its status is still pending.':'PayPal marked the refund as failed.'})
     }
     if (body.action === 'sync-payment-issues') {
@@ -299,6 +301,32 @@ Deno.serve(async (req) => {
       return json({ link, checkout_url: checkout }, 201)
     }
 
+    if (body.action === 'create-invoice') {
+      const customerName=String(body.customer_name||'').trim()
+      const customerEmail=String(body.customer_email||'').trim().toLowerCase()
+      const description=String(body.description||'').trim()
+      const amount=Number(body.amount)
+      const currency=String(body.currency||'USD')
+      const environment=body.environment==='live'?'live':'test'
+      const dueDate=String(body.due_date||'')
+      if(customerName.length<1||customerName.length>120||!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(customerEmail)||customerEmail.length>254||description.length<1||description.length>160||!isValidAmount(amount)||!['USD','EUR','GBP','MWK'].includes(currency)||!/^\\d{4}-\\d{2}-\\d{2}$/.test(dueDate)||Number.isNaN(Date.parse(`${dueDate}T00:00:00Z'))) return json({error:'Check the invoice details, amount, currency, and due date.'},400)
+      const {data:merchantProfile,error:profileError}=await admin.from('merchant_profiles').select('username').eq('user_id',user.id).maybeSingle()
+      if(profileError) throw profileError
+      if(!merchantProfile?.username) return json({error:'Set your payment page username in Settings before issuing invoices.'},409)
+      const {data:providers,error:providerError}=await admin.from('provider_accounts').select('provider').eq('user_id',user.id).eq('environment',environment)
+      if(providerError) throw providerError
+      const usable=(providers||[]).some((row:any)=>row.provider==='paychangu'&&['MWK','USD'].includes(currency)||row.provider==='paypal'&&['USD','EUR','GBP'].includes(currency))
+      if(!usable) return json({error:`No connected ${environment==='test'?'Sandbox':'Live'} provider accepts ${currency}.`},409)
+      if(Number.isInteger(amount)===false&&(providers||[]).some((row:any)=>row.provider==='paychangu'&&['MWK','USD'].includes(currency))&&!((providers||[]).some((row:any)=>row.provider==='paypal'&&['USD','EUR','GBP'].includes(currency)))) return json({error:'This amount must be a whole number for the connected PayChangu provider.'},400)
+      const {data:invoice,error:invoiceError}=await admin.from('invoices').insert({user_id:user.id,customer_name:customerName,customer_email:customerEmail,description,amount,currency,status:'due',due_date:dueDate}).select('id').single()
+      if(invoiceError) throw invoiceError
+      const {data:link,error:linkError}=await admin.from('payment_links').insert({user_id:user.id,label:description,amount_mode:'fixed',amount,currency,environment,status:'active',invoice_id:invoice.id}).select('id,slug').single()
+      if(linkError) { await admin.from('invoices').delete().eq('id',invoice.id).eq('user_id',user.id); throw linkError }
+      const paymentUrl=`https://yendapay.afrisoft.space/${encodeURIComponent(merchantProfile.username)}/${encodeURIComponent(link.slug)}`
+      await emitMerchantEvent(user.id,'invoice.created',{invoice_id:invoice.id,customer_email:customerEmail,amount,currency,due_date:dueDate,checkout_url:paymentUrl})
+      return json({invoice:{id:invoice.id,payment_link_id:link.id,payment_url:paymentUrl}},201)
+    }
+
     if (body.action === 'update-payment-link') {
       const id = String(body.id || '')
       const status = body.status === 'inactive' ? 'inactive' : body.status === 'active' ? 'active' : ''
@@ -329,6 +357,7 @@ Deno.serve(async (req) => {
       }
       const {data:updated,error:updateError} = await admin.from('subscriptions').update({status:'canceled'}).eq('id',subscription.id).eq('user_id',user.id).select('id,status').single()
       if (updateError) throw updateError
+      await emitMerchantEvent(user.id,'subscription.canceled',{subscription_id:subscription.provider_subscription_id,environment:subscription.environment})
       return json({subscription:updated})
     }
 
