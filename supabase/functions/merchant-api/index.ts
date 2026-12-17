@@ -335,6 +335,12 @@ Deno.serve(async (req) => {
       const {base,token} = await paypalToken(clientId, clientSecret, environment)
       const apiSite = (Deno.env.get('YENDA_API_URL') || projectUrl).replace(/\/$/,'')
       const webhookUrl = `${apiSite}/functions/v1/checkout?action=paypal-webhook`
+      const requiredWebhookEvents = [
+        'PAYMENT.CAPTURE.COMPLETED','PAYMENT.CAPTURE.DENIED','PAYMENT.CAPTURE.REVERSED',
+        'CUSTOMER.DISPUTE.CREATED','CUSTOMER.DISPUTE.UPDATED','CUSTOMER.DISPUTE.RESOLVED',
+        'BILLING.SUBSCRIPTION.ACTIVATED','BILLING.SUBSCRIPTION.CANCELLED','BILLING.SUBSCRIPTION.SUSPENDED',
+        'BILLING.SUBSCRIPTION.PAYMENT.FAILED','PAYMENT.SALE.COMPLETED',
+      ].map((name)=>({name}))
       if (!webhookId) {
         const existing = await paypalRequest(base,token,'/v1/notifications/webhooks','GET')
         const match = (existing.webhooks || []).find((webhook:any)=>webhook.url === webhookUrl)
@@ -342,17 +348,16 @@ Deno.serve(async (req) => {
         else {
           const created = await paypalRequest(base,token,'/v1/notifications/webhooks','POST',{
             url:webhookUrl,
-            event_types:[
-              'PAYMENT.CAPTURE.COMPLETED',
-              'PAYMENT.CAPTURE.DENIED',
-              'BILLING.SUBSCRIPTION.ACTIVATED',
-              'BILLING.SUBSCRIPTION.CANCELLED',
-              'BILLING.SUBSCRIPTION.SUSPENDED',
-              'BILLING.SUBSCRIPTION.PAYMENT.FAILED',
-              'PAYMENT.SALE.COMPLETED',
-            ].map((name)=>({name})),
+            event_types:requiredWebhookEvents,
           })
           webhookId = String(created.id || '') || null
+        }
+      } else {
+        const existingWebhook = await paypalRequest(base,token,`/v1/notifications/webhooks/${encodeURIComponent(webhookId)}`,'GET')
+        if (existingWebhook.url !== webhookUrl) return json({error:'The supplied PayPal webhook ID belongs to a different callback URL.'},400)
+        const currentEvents = new Set((existingWebhook.event_types || []).map((event:any)=>event.name))
+        if (requiredWebhookEvents.some((event)=>!currentEvents.has(event.name))) {
+          await paypalRequest(base,token,`/v1/notifications/webhooks/${encodeURIComponent(webhookId)}`,'PATCH',[{op:'replace',path:'/event_types',value:requiredWebhookEvents}])
         }
       }
       if (!webhookId) throw new Error('PayPal did not return a webhook ID. Check the app permissions and try again.')
