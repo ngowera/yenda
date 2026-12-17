@@ -110,6 +110,55 @@ Deno.serve(async (req) => {
     }
     const user = await signedInUser(req)
     if (!user) return json({ error: 'Sign in again to continue' }, 401)
+    if (body.action === 'refund-payment' || body.action === 'sync-payment-refund') {
+      const refundId = String(body.refund_id || '')
+      let refund:any = null
+      let paymentId = String(body.payment_id || '')
+      if (body.action === 'sync-payment-refund') {
+        if (!refundId) return json({error:'Choose a refund to check.'},400)
+        const {data,error} = await admin.from('payment_refunds').select('id,payment_id,amount,currency,status,provider_refund_id').eq('id',refundId).eq('user_id',user.id).maybeSingle()
+        if (error) throw error
+        if (!data) return json({error:'Refund not found.'},404)
+        refund = data
+        paymentId = data.payment_id
+        if (refund.status === 'completed' || refund.status === 'failed') return json({refund})
+      }
+      const {data:payment,error:paymentError} = await admin.from('payments')
+        .select('payment_id,provider,provider_capture_id,environment,status,amount,currency,refunded_amount')
+        .eq('payment_id',paymentId).eq('user_id',user.id).maybeSingle()
+      if (paymentError) throw paymentError
+      if (!payment) return json({error:'Payment not found.'},404)
+      if (payment.provider !== 'paypal' || payment.status !== 'succeeded' || !payment.provider_capture_id || !['test','live'].includes(payment.environment)) return json({error:'Only completed PayPal payments with a capture ID can be refunded online. For PayChangu, issue refunds in the PayChangu dashboard.'},409)
+      const account = await paypalAccount(user.id,payment.environment)
+      const {base,token} = await paypalToken(account.client_id,account.clientSecret,payment.environment)
+      if (!refund) {
+        const amount = Number(body.amount)
+        if (!Number.isFinite(amount) || amount <= 0 || amount > Number(payment.amount) || Math.abs(amount*100-Math.round(amount*100)) > 1e-7) return json({error:'Enter a refund amount within the remaining balance, to two decimal places.'},400)
+        const {data:id,error:reserveError} = await admin.rpc('yenda_reserve_payment_refund',{p_user_id:user.id,p_payment_id:paymentId,p_amount:amount,p_reason:String(body.reason||'').slice(0,255)})
+        if (reserveError) throw reserveError
+        refund = {id,payment_id:paymentId,amount,currency:payment.currency,status:'pending',provider_refund_id:null}
+      }
+      let result:any
+      if (refund.provider_refund_id) {
+        result = await paypalRequest(base,token,`/v2/payments/refunds/${encodeURIComponent(refund.provider_refund_id)}`,'GET')
+      } else {
+        const response = await fetch(`${base}/v2/payments/captures/${encodeURIComponent(payment.provider_capture_id)}/refund`,{
+          method:'POST',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json','PayPal-Request-Id':`yenda-refund-${refund.id}`},
+          body:JSON.stringify({amount:{value:Number(refund.amount).toFixed(2),currency_code:refund.currency}})
+        })
+        result = await response.json().catch(()=>({}))
+        if (!response.ok) {
+          // On a timeout-like response, keep the reservation pending and reuse the same idempotency key on retry.
+          if (response.status < 500 && response.status !== 429) await admin.rpc('yenda_settle_payment_refund',{p_refund_id:refund.id,p_provider_refund_id:'',p_status:'failed',p_failure_reason:String(result.message||`PayPal returned ${response.status}`).slice(0,500)})
+          throw new Error(result.message || `PayPal refund status is uncertain (HTTP ${response.status}); check its status before retrying.`)
+        }
+      }
+      const providerStatus = String(result.status||'').toUpperCase()
+      const status = providerStatus === 'COMPLETED' ? 'completed' : ['FAILED','CANCELLED'].includes(providerStatus) ? 'failed' : 'pending'
+      const {error:settleError} = await admin.rpc('yenda_settle_payment_refund',{p_refund_id:refund.id,p_provider_refund_id:String(result.id||refund.provider_refund_id||''),p_status:status,p_failure_reason:status==='failed'?'PayPal declined the refund.':null})
+      if (settleError) throw settleError
+      return json({refund:{...refund,provider_refund_id:result.id||refund.provider_refund_id,status},message:status==='completed'?'Refund completed by PayPal.':status==='pending'?'PayPal accepted the refund request; its status is still pending.':'PayPal marked the refund as failed.'})
+    }
     if (body.action === 'provider-status') {
       const {data,error} = await admin.from('provider_accounts').select('provider,environment,webhook_id,connected_at').eq('user_id',user.id)
       if (error) throw error
