@@ -352,15 +352,14 @@ Deno.serve(async (req) => {
           })
           webhookId = String(created.id || '') || null
         }
-      } else {
-        const existingWebhook = await paypalRequest(base,token,`/v1/notifications/webhooks/${encodeURIComponent(webhookId)}`,'GET')
-        if (existingWebhook.url !== webhookUrl) return json({error:'The supplied PayPal webhook ID belongs to a different callback URL.'},400)
-        const currentEvents = new Set((existingWebhook.event_types || []).map((event:any)=>event.name))
-        if (requiredWebhookEvents.some((event)=>!currentEvents.has(event.name))) {
-          await paypalRequest(base,token,`/v1/notifications/webhooks/${encodeURIComponent(webhookId)}`,'PATCH',[{op:'replace',path:'/event_types',value:requiredWebhookEvents}])
-        }
       }
       if (!webhookId) throw new Error('PayPal did not return a webhook ID. Check the app permissions and try again.')
+      const existingWebhook = await paypalRequest(base,token,`/v1/notifications/webhooks/${encodeURIComponent(webhookId)}`,'GET')
+      if (existingWebhook.url !== webhookUrl) return json({error:'The supplied PayPal webhook ID belongs to a different callback URL.'},400)
+      const currentEvents = new Set((existingWebhook.event_types || []).map((event:any)=>event.name))
+      if (requiredWebhookEvents.some((event)=>!currentEvents.has(event.name))) {
+        await paypalRequest(base,token,`/v1/notifications/webhooks/${encodeURIComponent(webhookId)}`,'PATCH',[{op:'replace',path:'/event_types',value:requiredWebhookEvents}])
+      }
       const {data:existingAccount,error:existingError} = await admin.from('provider_accounts').select('client_secret_vault_id').eq('user_id',user.id).eq('provider','paypal').eq('environment',environment).maybeSingle()
       if (existingError) throw existingError
       const vaultId = await saveProviderSecret(clientSecret, `yenda-pay-paypal-${user.id}-${environment}`, existingAccount?.client_secret_vault_id)
