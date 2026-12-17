@@ -159,6 +159,37 @@ Deno.serve(async (req) => {
       if (settleError) throw settleError
       return json({refund:{...refund,provider_refund_id:result.id||refund.provider_refund_id,status},message:status==='completed'?'Refund completed by PayPal.':status==='pending'?'PayPal accepted the refund request; its status is still pending.':'PayPal marked the refund as failed.'})
     }
+    if (body.action === 'sync-payment-issues') {
+      const environment = body.environment === 'live' ? 'live' : 'test'
+      const account = await paypalAccount(user.id,environment)
+      const {base,token} = await paypalToken(account.client_id,account.clientSecret,environment)
+      let next = ''
+      let synced = 0
+      for (let page = 0; page < 5; page++) {
+        const query = new URLSearchParams({page_size:'50',...(next ? {next_page_token:next} : {})})
+        const batch = await paypalRequest(base,token,`/v1/customer/disputes?${query.toString()}`,'GET')
+        for (const item of batch.items || []) {
+          const disputed = item.disputed_transactions?.[0] || {}
+          const providerPaymentId = String(disputed.seller_transaction_id || '')
+          const {data:payment} = providerPaymentId ? await admin.from('payments').select('payment_id').eq('user_id',user.id).eq('provider','paypal').eq('environment',environment).eq('provider_capture_id',providerPaymentId).maybeSingle() : {data:null}
+          const stage = String(item.dispute_life_cycle_stage || '')
+          const issueType = ['CHARGEBACK','PRE_ARBITRATION','ARBITRATION'].includes(stage) ? 'chargeback' : 'dispute'
+          const {error} = await admin.from('payment_issues').upsert({
+            user_id:user.id,provider:'paypal',environment,issue_type:issueType,provider_case_id:String(item.dispute_id),
+            provider_payment_id:providerPaymentId || null,payment_id:payment?.payment_id || null,status:String(item.status || 'OPEN').toLowerCase(),
+            lifecycle_stage:stage || null,reason:String(item.reason || '').slice(0,200),amount:Number(disputed.dispute_amount?.value || 0) || null,
+            currency:disputed.dispute_amount?.currency_code || null,response_due_at:item.seller_response_due_date || null,
+            provider_updated_at:item.update_time || null,updated_at:new Date().toISOString()
+          },{onConflict:'provider,environment,provider_case_id'})
+          if(error) throw error
+          synced++
+        }
+        next = String(batch.links?.find((link:any)=>link.rel==='next')?.href?.split('next_page_token=')[1] || '')
+        if (!next || !batch.items?.length) break
+        try { next = decodeURIComponent(next.split('&')[0]) } catch { next = next.split('&')[0] }
+      }
+      return json({synced,environment,provider:'paypal',note:'PayPal disputes are synchronized. A CHARGEBACK lifecycle stage is classified as a chargeback; respond to cases in PayPal Resolution Center.'})
+    }
     if (body.action === 'provider-status') {
       const {data,error} = await admin.from('provider_accounts').select('provider,environment,webhook_id,connected_at').eq('user_id',user.id)
       if (error) throw error
